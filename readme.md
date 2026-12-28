@@ -1,110 +1,68 @@
-# client-trace Backend Server
+# client-trace demo server
 
-This repository hosts the **Test Server** for the `client-trace` security library. It is a standalone Node.js server designed to verify the functionality of the [client-trace npm package](https://www.npmjs.com/package/client-trace) by handling telemetry, integrity checks, and security reports.
+The backend for the [client-trace](https://www.npmjs.com/package/client-trace) demo page, which is in the `frontend` branch. It checks signed requests, signed data, session tokens and encrypted data, and serves the test files.
 
-## 🚀 Running the Test Server
+It is a demo and an example to learn from, not a ready-made service.
 
-This server is intended to be run directly to support client-side testing.
+## Run it
 
-```bash
-# Clone the repository (if you haven't already)
-# git clone ...
-
-# Install dependencies (only internal dev dependencies if any, or just run node)
-# Currently, the server has no external dependencies.
-
-# Start the server
-node server.js
-```
-
-The server starts on **port 5000** by default.
-
-```text
-Test server running at http://localhost:5000/
-```
-
-> **Note**: This server provides the backend API endpoints required by the `client-trace` library. To use the security features in your frontend application, install the library: `npm install client-trace`.
-
-The server starts on **port 5000** by default.
-
-```text
-Test server running at http://localhost:5000/
-```
-
-## 📡 API Endpoints
-
-The server exposes the following endpoints to support the client SDK:
-
-### Integrity Checks
-- **GET** `/api/integrity/bundle`
-  - Serves a clean mock JavaScript bundle for integrity verification tests.
-  - **Returns**: `text/javascript` content (`console.log('Valid Bundle');`).
-
-- **GET** `/api/integrity/bundle-tampered`
-  - Serves a tampered mock JavaScript bundle.
-  - **Returns**: `text/javascript` content with appended tamper code.
-
-### Authentication
-- **POST** `/api/auth/session`
-  - Generates a signed session token binding the user to their IP.
-  - **Body**: `{ "userId": "string", "ipHash": "string", "secret": "string" }`
-  - **Returns**: `{ "token": "string", "expiry": number }`
-
-### Network Analysis
-- **GET** `/api/network/detect-proxy`
-  - Inspects headers to detect proxy usage.
-  - **Query Params**: `?simulate=true` (simulates proxy headers for testing)
-  - **Returns**: JSON reflecting `Via`, `X-Forwarded-For`, etc.
-
-- **GET** `/api/network/timing`
-  - Measures latency and detects timing anomalies.
-  - **Returns**: `{ "timestamp": number }`
-
-### Device Fingerprinting
-- **POST** `/api/fingerprint`
-  - Receives the device fingerprint hash from the client.
-  - **Body**: `{ "fingerprintHash": "string", ... }`
-  - **Returns**: `{ "received": true, "serverTime": number }`
-
-### Bot Detection
-- **POST** `/api/bot-detection`
-  - Validates the bot detection analysis performed by the client.
-  - **Body**: `{ "result": { "botLikely": boolean, ... } }`
-  - **Returns**: `{ "verdict": "bot" | "human" }`
-
-### Secure Transport
-- **POST** `/api/transport/verify-signature`
-  - Verifies the HMAC signature of a payload.
-  - **Body**: `{ "payload": object, "signature": "string", "secret": "string" }`
-  - **Returns**: `{ "isValid": boolean }`
-
-- **POST** `/api/transport/decrypt`
-  - Decrypts AES‑GCM encrypted telemetry data.
-  - **Body**: `{ "encryptedData": { "ciphertext": "base64", "iv": "base64", "authTag": "base64", "salt": "base64" }, "secret": "string" }`
-  - **Returns**: Decrypted JSON object or an error.
-
-### Security Reports
-- **POST** `/api/csp-report`
-  - Endpoint for browser CSP violation reports.
-
-## 📚 Usage Example (Node)
-
-```javascript
-import { createServer } from 'http';
-import server from 'client-trace/server.js';
-
-// The imported module starts the server automatically when required.
-```
-
-## 🛠️ Development
-
-If you need to modify the server, clone the repository and run:
+You need Node.js 20 or newer.
 
 ```bash
 npm install
-node server.js
+npm start
 ```
 
-## 📄 License
+The server runs at http://localhost:5000 and accepts requests from http://localhost:3000. Use `npm run dev` to restart it on every change, and `npm test` to run the tests.
 
-ISC
+## Settings
+
+| Name              | Default                 | Meaning                                                                                                    |
+| ----------------- | ----------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `PORT`            | `5000`                  | Port to listen on. Most hosts set it for you.                                                              |
+| `ALLOWED_ORIGINS` | `http://localhost:3000` | Websites that may call the server, separated by commas. Without a path: `https://user.github.io`.          |
+| `PUBLIC_URL`      | none                    | Public address of this server. Required when `NODE_ENV=production`, because signatures cover the full URL. |
+| `TRUST_PROXY`     | `0`                     | Number of trusted proxies in front of the server. Often `1` on a hosting platform. Used for rate limits.   |
+
+`.env.example` lists them too. To use a local file, copy it to `.env` and run `node --env-file=.env server.js`.
+
+## Deploy
+
+1. Create a Node.js service from this branch. Build command: `npm ci`. Start command: `npm start`.
+2. Set `NODE_ENV=production`, `PUBLIC_URL` and `TRUST_PROXY`.
+3. Set `ALLOWED_ORIGINS` to the address of the demo page.
+4. Run **one instance**. Sessions and used nonces are kept in memory.
+5. Open `/api/health`. It should answer `{"status":"ok"}`.
+
+Check how many proxies your host uses. If `TRUST_PROXY` is too low, all visitors share one rate limit. If it is too high, visitors can fake their address.
+
+## Endpoints
+
+| Endpoint                                                 | Purpose                                                                                   |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `GET /api/health`                                        | Shows that the server is running                                                          |
+| `POST /api/session`                                      | Registers the browser's public key, returns a session ID, a random secret and a hashed IP |
+| `GET /api/integrity/bundle`, `/bundle-tampered`, `/hash` | A test file, a changed copy, and the expected SHA-256 hash                                |
+| `GET /api/network/proxy`                                 | Adds proxy headers when called with `?simulate=true`                                      |
+| `GET /api/network/timing`                                | A small response for timing checks                                                        |
+| `POST /api/verify/request`                               | Checks a proof from `createRequestSigner()`                                               |
+| `POST /api/verify/payload`                               | Checks data from `signPayload()`                                                          |
+| `POST /api/verify/token`                                 | Checks a token from `generateSessionToken()`                                              |
+| `POST /api/verify/decrypt`                               | Decrypts data from `encryptTelemetry()`                                                   |
+| `POST /api/visitor`                                      | Adds server signals to a `detectVisitor()` verdict, suggests `allow` or `extra-check`     |
+| `POST /api/reports`                                      | Accepts policy reports, checks that they are JSON, and discards them                      |
+
+`POST /api/session` and `/api/verify/request` need the proof in the `X-Request-Proof` header. All `/api/verify/*` endpoints need the session ID in `X-Session-Id`. Checks answer with `{ "valid": true }` or `{ "valid": false, "reason": "..." }`. Other errors answer with `{ "error": "..." }`.
+
+## Limits
+
+- Requests: 300 per minute for each address, 20 for new sessions and 30 for decryption.
+- Body size: 100 KB, and 2 MB for decryption.
+- Sessions: 30 minutes, at most 1000. The oldest one is removed when the limit is reached.
+
+## Before you use this in a real app
+
+- Keep sessions and used nonces in shared storage such as Redis, so they survive a restart and work with several instances.
+- Register the browser's key when someone signs in. Here, anyone can open a session.
+- Prefer signed requests over signed data. Any script on the page can read the session secret, but not the private key.
+- A visitor result comes from the browser and can be faked. Use it to ask for an extra check, not to block people.
