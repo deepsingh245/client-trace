@@ -42,23 +42,22 @@ In PowerShell, run `$env:VITE_BACKEND_URL = 'http://localhost:5000'` first, then
 
 In development it defaults to `http://localhost:5000`. A build without it shows a warning, and the demos that need the backend will not work.
 
-## Deploy
+## Deploy on Vercel
 
-The page is static, so any static host works.
+The `frontend` and `backend` branches need one Vercel project each, both connected to this repository. Set up the backend first, as described in its README.
 
-1. Deploy the `backend` branch first and note its address.
-2. On the frontend host, set `VITE_BACKEND_URL` to that address.
-3. Use `npm run build` as the build command and `dist` as the output folder.
-4. On the backend, add the address of this page to `ALLOWED_ORIGINS`.
+1. Import the repository as a new project with the framework "Vite". The first deployment uses the `main` branch, so ignore its result.
+2. In **Settings > Environments > Production > Branch Tracking**, choose `frontend`.
+3. Add the environment variable `VITE_BACKEND_URL` for Production, with the address of the backend project.
+4. In **Settings > Build and Deployment > Ignored Build Step**, enter `[ "$VERCEL_GIT_COMMIT_REF" != "frontend" ]`, so other branches are not built.
+5. Push to the `frontend` branch to deploy.
+6. Check that `ALLOWED_ORIGINS` on the backend is the address of this page.
 
-The build adds a strict Content-Security-Policy to the page. A few protections only work as HTTP headers, so set these on your host if it allows it:
+## Deploy on another static host
 
-```text
-X-Content-Type-Options: nosniff
-X-Frame-Options: DENY
-Referrer-Policy: strict-origin-when-cross-origin
-Strict-Transport-Security: max-age=31536000
-```
+Set `VITE_BACKEND_URL`, build with `npm run build` and publish `dist`.
+
+The build adds a strict Content-Security-Policy to the page. Some protections only work as HTTP headers. `vercel.json` sets them on Vercel. On another host, set the same ones there.
 
 The security headers demo shows which of them arrive.
 
