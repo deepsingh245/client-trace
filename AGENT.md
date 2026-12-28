@@ -9,7 +9,7 @@ This file is for AI assistants working on this codebase. Read it before making c
 **client-trace** is a zero-dependency, browser-native security and telemetry library for web applications. It provides modular functions to detect tampering, identify devices, monitor behavior, and secure data transport — all using the Web Crypto API.
 
 - **npm**: `client-trace`
-- **Version**: 2.1.0
+- **Version**: 2.2.0
 - **Type**: ES module (`"type": "module"`)
 - **Entry**: `index.js` → `src/index.js`
 - **License**: ISC
@@ -21,6 +21,7 @@ This file is for AI assistants working on this codebase. Read it before making c
 ```
 client-trace/
 ├── index.js                    # Root re-export of src/index.js
+├── server.js, server.d.ts      # Server-side verification helpers, the only server code
 ├── index.d.ts                  # Hand-written TypeScript types; update when the public API changes
 ├── src/
 │   ├── index.js                # Aggregates and re-exports everything; also exports collectSecurityReport()
@@ -29,6 +30,7 @@ client-trace/
 │   │   └── sessionToken.js     # generateSessionToken()
 │   ├── fingerprint/
 │   │   ├── device.js           # getDeviceFingerprint()
+│   │   ├── visitorDetect.js    # detectVisitor(), startVisitorMonitoring(), stopVisitorMonitoring()
 │   │   └── botDetect.js        # startBehaviorMonitoring(), stopBehaviorMonitoring(), detectBot()
 │   ├── network/
 │   │   ├── proxyDetect.js      # detectProxy()
@@ -36,16 +38,22 @@ client-trace/
 │   │   └── timingDetect.js     # detectTimingAnomalies()
 │   ├── security/
 │   │   ├── injectionDetect.js  # detectInjections(), stopInjectionMonitoring()
+│   │   ├── scriptInventory.js  # startScriptMonitoring(), stopScriptMonitoring(), getScriptInventory()
+│   │   ├── headerCheck.js      # checkSecurityHeaders()
+│   │   ├── policyReports.js    # listenForPolicyReports()
+│   │   ├── honeypot.js         # createHoneypot()
 │   │   ├── cspListener.js      # listenForCSPViolations()
 │   │   └── storageCheck.js     # monitorStorage(), checkStorageIntegrity(), getCookieSnapshot(), checkCookieChanges()
+│   ├── utils/                  # Internal helpers shared with server.js, not exported
 │   └── transport/
+│       ├── requestSigner.js    # createRequestSigner()
 │       ├── encryption.js       # encryptTelemetry(), decryptTelemetry()
 │       ├── nonce.js            # getNonce()
 │       └── signing.js          # signPayload()
 ├── __tests__/
 │   └── *.test.js               # Jest tests
-├── test-d/
-│   └── index.test-d.ts         # Type tests for index.d.ts
+├── test-browser/               # Runs the packed library in installed Chrome and Edge
+├── test-d/                     # Type tests for index.d.ts and server.d.ts
 ├── tsconfig.json               # Used only by the type tests
 ├── .eslintrc.json
 ├── .prettierrc
@@ -77,6 +85,13 @@ All functions are re-exported from `src/index.js`. Import them directly or use `
 | `stopBehaviorMonitoring()` | `src/fingerprint/botDetect.js` | Removes event listeners; recorded events are kept |
 | `detectBot()` | `src/fingerprint/botDetect.js` | Returns `{ botLikely, signals }` — analyzes entropy, headless flags, click patterns |
 
+### Visitor detection
+
+| Function | File | Description |
+|---|---|---|
+| `startVisitorMonitoring()` / `stopVisitorMonitoring()` | `src/fingerprint/visitorDetect.js` | Records input counts and timings only, never key values or text |
+| `detectVisitor()` | `src/fingerprint/visitorDetect.js` | Returns `{ verdict, scores, reasons, coverage }`. Must return `unknown` when evidence is thin; never claim proof of a human |
+
 ### Network
 
 | Function | File | Description |
@@ -96,11 +111,18 @@ All functions are re-exported from `src/index.js`. Import them directly or use `
 | `checkStorageIntegrity()` | `src/security/storageCheck.js` | Returns `{ storageTampered, tamperedKeys }` for the monitored keys |
 | `getCookieSnapshot()` | `src/security/storageCheck.js` | Returns the current `document.cookie` string |
 | `checkCookieChanges(initialSnapshot)` | `src/security/storageCheck.js` | Returns `true` if cookies differ from a prior snapshot |
+| `startScriptMonitoring(options?)` / `stopScriptMonitoring()` | `src/security/scriptInventory.js` | Records scripts and reports new or changed ones |
+| `getScriptInventory()` | `src/security/scriptInventory.js` | Returns every script seen since monitoring started |
+| `checkSecurityHeaders(url, expected)` | `src/security/headerCheck.js` | Lists missing or changed headers of a same-origin page |
+| `listenForPolicyReports(callback)` | `src/security/policyReports.js` | Reports CSP, Trusted Types and Integrity-Policy violations; returns a stop function |
+| `createHoneypot(form, options?)` | `src/security/honeypot.js` | Adds a hidden form field; returns `{ isTriggered, remove }` |
 
 ### Transport
 
 | Function | File | Description |
 |---|---|---|
+| `createRequestSigner()` | `src/transport/requestSigner.js` | Signs requests with a non-extractable P-256 key kept in IndexedDB |
+| `verifyRequestProof(options)`, `verifySignedPayload(...)` | `server.js` | Server-side verification. `consumeNonce` and `expectedThumbprint` must be passed explicitly |
 | `signPayload(payload, secret)` | `src/transport/signing.js` | Signs a payload with HMAC-SHA256; uses sorted-key canonical JSON for determinism |
 | `encryptTelemetry(payload, secret)` | `src/transport/encryption.js` | AES-256-GCM encryption with PBKDF2 key derivation (100k iterations), salt, IV, auth tag |
 | `decryptTelemetry(encryptedData, secret)` | `src/transport/encryption.js` | Decrypts AES-256-GCM output from `encryptTelemetry` |
@@ -147,6 +169,7 @@ Run tests:
 ```
 npm test
 npm run test:types
+npm run test:browser
 ```
 
 ---
@@ -184,14 +207,14 @@ Anything touching `crypto.subtle` or `fetch` is `async`. Behavioral monitoring (
 - Do not add runtime npm dependencies — the zero-dependency constraint is intentional and important for security use cases.
 - Do not use `Math.random()` for anything security-related — use `crypto.getRandomValues`.
 - Do not break the ES module format — all files use `export`/`import`, no CommonJS.
-- Do not use Node.js built-ins — this library runs in the browser only.
+- Do not use Node.js built-ins — this library runs in the browser. `server.js` is the only server code, and uses Web Crypto only.
 - Do not add comments explaining what code does — only add a comment when the *why* is non-obvious (hidden constraint, workaround, subtle invariant).
 
 ---
 
 ## Testing Notes
 
-Tests live in `__tests__/` and run with Jest. They cover encryption, signing, nonces, injection and timing detection; other modules are not covered yet. Jest runs in a Node.js environment, so browser-API-dependent functions require mocking (`window`, `crypto.subtle`, `fetch`, `navigator`, etc.) to be testable.
+Tests live in `__tests__/` and run with Jest. They cover encryption, signing, nonces, server verification, headers, visitor, injection and timing detection. `test-browser/` covers every exported function in real browsers. Jest runs in a Node.js environment, so browser-API-dependent functions require mocking (`window`, `crypto.subtle`, `fetch`, `navigator`, etc.) to be testable.
 
 When adding tests:
 - Mock browser globals at the top of the test file

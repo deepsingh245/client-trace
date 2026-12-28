@@ -9,6 +9,8 @@ import { detectInjections, stopInjectionMonitoring } from './security/injectionD
 import { listenForCSPViolations } from './security/cspListener.js';
 import { checkStorageIntegrity, monitorStorage } from './security/storageCheck.js';
 import { getNonce } from './transport/nonce.js';
+import { detectVisitor, wasVisitorMonitoringStarted } from './fingerprint/visitorDetect.js';
+import { getScriptInventory, wasScriptMonitoringStarted } from './security/scriptInventory.js';
 
 // Re-export individual modules for granular usage
 export * from './integrity/bundleCheck.js';
@@ -24,6 +26,13 @@ export * from './security/storageCheck.js';
 export * from './transport/signing.js';
 export * from './transport/encryption.js';
 export * from './transport/nonce.js';
+export * from './transport/requestSigner.js';
+export * from './security/honeypot.js';
+export * from './security/headerCheck.js';
+export * from './security/policyReports.js';
+// Named, because these modules also have internal exports
+export { startVisitorMonitoring, stopVisitorMonitoring, detectVisitor } from './fingerprint/visitorDetect.js';
+export { startScriptMonitoring, stopScriptMonitoring, getScriptInventory } from './security/scriptInventory.js';
 
 /**
  * Collects a full security report by running all available checks.
@@ -79,6 +88,10 @@ export async function collectSecurityReport(config = {}) {
 
     // 10. Storage Tampering
     report.storageTampering = await checkStorageIntegrity();
+
+    // 11. Opt-in monitoring, included only if it was started
+    if (wasVisitorMonitoringStarted()) report.visitor = await detectVisitor();
+    if (wasScriptMonitoringStarted()) report.scriptInventory = await getScriptInventory();
 
     return report;
 }

@@ -184,6 +184,39 @@ export function stopBehaviorMonitoring(): void;
 /** Analyzes the recorded behavior and headless-browser signs. */
 export function detectBot(): BotDetectionResult;
 
+export type VisitorVerdict = 'human-like' | 'automation' | 'ai-agent-like' | 'unknown';
+
+export type VisitorReason =
+  | 'webdriver-flag'
+  | 'headless-browser'
+  | 'automation-globals'
+  | 'patched-webdriver'
+  | 'platform-mismatch'
+  | 'notification-mismatch'
+  | 'clicks-without-movement'
+  | 'instant-typing'
+  | 'scripted-clicks'
+  | 'natural-movement'
+  | 'natural-typing';
+
+export interface VisitorResult {
+  verdict: VisitorVerdict;
+  /** Rule-based scores from 0 to 1. They are not probabilities and do not add up to 1. */
+  scores: { human: number; automation: number; aiAgent: number };
+  reasons: VisitorReason[];
+  /** How much input there was to judge. */
+  coverage: 'low' | 'medium' | 'high';
+}
+
+/** Starts recording input counts and timings for `detectVisitor`. */
+export function startVisitorMonitoring(): void;
+
+/** Stops recording. What was recorded so far is kept. */
+export function stopVisitorMonitoring(): void;
+
+/** Estimates the visitor type. Do not block anyone on this result alone. */
+export function detectVisitor(): Promise<VisitorResult>;
+
 // ---------------------------------------------------------------------------
 // Security
 // ---------------------------------------------------------------------------
@@ -247,6 +280,83 @@ export function getCookieSnapshot(): string;
 /** Returns `true` if cookies differ from a snapshot taken with `getCookieSnapshot`. */
 export function checkCookieChanges(initialSnapshot: string): boolean;
 
+export interface Honeypot {
+  /** `true` if the field has a value. Browser autofill can also cause this. */
+  isTriggered(): boolean;
+  remove(): void;
+}
+
+/** Adds a hidden field to a form. The default name is `website_url`. */
+export function createHoneypot(form: HTMLFormElement, options?: { name?: string }): Honeypot;
+
+export interface ScriptRecord {
+  /** Absolute URL, or `null` for an inline script. */
+  src: string | null;
+  inline: boolean;
+  /** `sha256-<base64>` for inline scripts, otherwise `null`. */
+  hash: string | null;
+  integrity: string | null;
+  /** Milliseconds since the epoch. */
+  firstSeen: number;
+  /** `null` when no `allowed` list was given. */
+  authorized: boolean | null;
+}
+
+export interface ScriptChange {
+  /** `changed` means an existing script element received a different source. */
+  type: 'added' | 'changed';
+  script: ScriptRecord;
+}
+
+export type AllowedScript =
+  | string
+  | { src: string; integrity?: string; hash?: undefined }
+  | { hash: string; src?: undefined; integrity?: undefined };
+
+export interface ScriptMonitoringOptions {
+  /** Authorized scripts. A URL may end with `/*`. */
+  allowed?: readonly AllowedScript[];
+  /** Called for scripts added or changed after monitoring started. */
+  onChange?: (change: ScriptChange) => void;
+}
+
+/** Starts listing the scripts on the page. Calling it again restarts it. */
+export function startScriptMonitoring(options?: ScriptMonitoringOptions): void;
+
+/** Stops monitoring. The scripts found so far stay available. */
+export function stopScriptMonitoring(): void;
+
+/** Returns every script seen since monitoring started, including removed ones. */
+export function getScriptInventory(): Promise<ScriptRecord[]>;
+
+export interface SecurityHeaderResult {
+  ok: boolean;
+  missing: string[];
+  changed: { name: string; actual: string }[];
+  /** Set only when the page could not be checked. */
+  error?: string;
+}
+
+/** Compares a same-origin page's headers with expected values. `true` accepts any value. */
+export function checkSecurityHeaders(
+  url: string,
+  expected: Record<string, string | RegExp | true>
+): Promise<SecurityHeaderResult>;
+
+export interface PolicyReport {
+  type: 'csp' | 'trusted-types' | 'integrity-policy';
+  /** CSP directive, or the blocked resource type for Integrity-Policy. */
+  directive: string;
+  blockedURL: string;
+  reportOnly: boolean;
+  sourceFile: string | null;
+  lineNumber: number;
+  sample: string;
+}
+
+/** Reports CSP, Trusted Types and Integrity-Policy violations. Returns a stop function. */
+export function listenForPolicyReports(callback: (report: PolicyReport) => void): () => void;
+
 // ---------------------------------------------------------------------------
 // Transport
 // ---------------------------------------------------------------------------
@@ -296,6 +406,30 @@ export interface NonceResult {
  */
 export function getNonce(): NonceResult;
 
+export interface PublicKeyJwk {
+  crv: 'P-256';
+  kty: 'EC';
+  x: string;
+  y: string;
+}
+
+export interface RequestSigner {
+  /** Save this on your server when the user signs in. */
+  keyThumbprint: string;
+  publicKey: PublicKeyJwk;
+  /** `false` if the key could not be stored and is lost on reload. */
+  persisted: boolean;
+  /** Creates a single-use proof for one request. */
+  sign(request: {
+    method: string;
+    url: string;
+    body?: string | ArrayBuffer | ArrayBufferView;
+  }): Promise<string>;
+}
+
+/** Creates a signer whose private key cannot be read by page code. Verify with `client-trace/server.js`. */
+export function createRequestSigner(): Promise<RequestSigner>;
+
 // ---------------------------------------------------------------------------
 // Aggregated report
 // ---------------------------------------------------------------------------
@@ -328,6 +462,10 @@ export interface SecurityReport {
   timingAnomalies?: TimingResult;
   nonceInfo: NonceResult;
   storageTampering: StorageIntegrityResult;
+  /** Present when `startVisitorMonitoring` was called. */
+  visitor?: VisitorResult;
+  /** Present when `startScriptMonitoring` was called. */
+  scriptInventory?: ScriptRecord[];
 }
 
 /** Runs every available check and returns the combined results. */

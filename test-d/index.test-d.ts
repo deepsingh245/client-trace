@@ -2,27 +2,37 @@
 import {
   checkCookieChanges,
   checkStorageIntegrity,
+  checkSecurityHeaders,
   collectSecurityReport,
+  createHoneypot,
+  createRequestSigner,
   decryptTelemetry,
   detectBot,
   detectInjections,
   detectNetworkAPITampering,
   detectProxy,
   detectTimingAnomalies,
+  detectVisitor,
   encryptTelemetry,
   generateSessionToken,
   getCookieSnapshot,
   getDeviceFingerprint,
   getNonce,
+  getScriptInventory,
   listenForCSPViolations,
+  listenForPolicyReports,
   monitorStorage,
   signPayload,
   startBehaviorMonitoring,
+  startScriptMonitoring,
+  startVisitorMonitoring,
   stopBehaviorMonitoring,
   stopInjectionMonitoring,
+  stopScriptMonitoring,
+  stopVisitorMonitoring,
   verifyBundleIntegrity,
 } from '../index.js';
-import type { SecurityReport, SecurityReportConfig } from '../index.js';
+import type { ScriptRecord, SecurityReport, SecurityReportConfig, VisitorVerdict } from '../index.js';
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
@@ -146,3 +156,39 @@ report.bundleIntegrity.integrityOk;
 collectSecurityReport();
 // @ts-expect-error unknown option
 collectSecurityReport({ pingURL: '/ping' });
+
+// Visitor detection
+expectType<void>()(startVisitorMonitoring());
+expectType<void>()(stopVisitorMonitoring());
+const visitor = await detectVisitor();
+expectType<VisitorVerdict>()(visitor.verdict);
+expectType<number>()(visitor.scores.aiAgent);
+expectType<'low' | 'medium' | 'high'>()(visitor.coverage);
+// @ts-expect-error there is no such verdict
+if (visitor.verdict === 'human') getNonce();
+expectType<VisitorVerdict | undefined>()(report.visitor?.verdict);
+
+// Page monitoring
+const honeypot = createHoneypot(document.createElement('form'), { name: 'fax' });
+expectType<boolean>()(honeypot.isTriggered());
+startScriptMonitoring({
+  allowed: ['/app.js', { src: 'https://cdn.test/*' }, { hash: 'sha256-abc' }],
+  onChange: ({ type, script }) => {
+    expectType<'added' | 'changed'>()(type);
+    expectType<boolean | null>()(script.authorized);
+  },
+});
+// @ts-expect-error a script needs a src or a hash
+startScriptMonitoring({ allowed: [{ integrity: 'sha256-abc' }] });
+expectType<void>()(stopScriptMonitoring());
+expectType<ScriptRecord[]>()(await getScriptInventory());
+const headers = await checkSecurityHeaders('/', { 'x-frame-options': 'DENY', csp: /self/, hsts: true });
+expectType<string[]>()(headers.missing);
+expectType<() => void>()(listenForPolicyReports(({ blockedURL }) => expectType<string>()(blockedURL)));
+
+// Request signing
+const signer = await createRequestSigner();
+expectType<string>()(signer.keyThumbprint);
+expectType<string>()(await signer.sign({ method: 'POST', url: '/api', body: '{}' }));
+// @ts-expect-error objects must be serialized first, so both sides hash the same bytes
+signer.sign({ method: 'POST', url: '/api', body: { a: 1 } });

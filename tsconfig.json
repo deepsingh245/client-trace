@@ -9,5 +9,5 @@
     "types": [],
     "skipLibCheck": false
   },
-  "files": ["index.d.ts", "test-d/index.test-d.ts"]
+  "files": ["index.d.ts", "server.d.ts", "test-d/index.test-d.ts", "test-d/server.test-d.ts"]
 }

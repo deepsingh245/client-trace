@@ -1,29 +1,11 @@
 # client-trace
 
-A comprehensive client-side security and telemetry library for modern web applications. `client-trace` provides a suite of modules to detect tampering, identify devices, monitor behavior, and secure data transport.
+Bot detection, AI agent detection, device fingerprinting and client-side security for web apps. Zero dependencies, runs in the browser, TypeScript types included.
 
-## Features
-
-- **Integrity Verification**: Detect if your client bundle has been modified.
-- **Network Analysis**: Detect monkey-patched `fetch`/`XHR`, proxies, and timing anomalies.
-- **Device Fingerprinting**: Lightweight, privacy-friendly device identification.
-- **Bot Detection**: Analyze mouse movements and click patterns to identify bots.
-- **Security Monitoring**: Detect script injections, CSP violations, and local storage tampering.
-- **Secure Transport**: End-to-end encryption (AES-GCM), payload signing (HMAC), and nonces for server-side replay checks.
-## Use Cases
-
-- **Client‑side bundle integrity verification** – `verifyBundleIntegrity` ensures the running JavaScript bundle matches a known hash.
-- **Session‑token generation** – `generateSessionToken` creates a signed token for API calls.
-- **Network‑level API tampering detection** – `detectNetworkAPITampering` flags monkey‑patched `fetch`/`XHR`.
-- **Proxy / VPN detection** – `detectProxy` checks response headers for proxy signatures.
-- **Timing‑anomaly detection** – `detectTimingAnomalies` spots abnormal round‑trip times.
-- **Device fingerprinting** – `getDeviceFingerprint` builds a privacy‑friendly device identifier.
-- **Bot / headless‑browser detection** – `detectBot` analyses mouse entropy, rapid clicks, and headless flags.
-- **Script‑injection monitoring** – `detectInjections` watches for unexpected `<script>` tags.
-- **CSP violation listener** – `listenForCSPViolations` aggregates CSP breach events.
-- **Local‑storage tampering detection** – `checkStorageIntegrity` validates stored data integrity.
-- **Secure transport helpers** – `signPayload`, `encryptTelemetry`, `getNonce` provide signing, encryption, and nonces for server-side replay checks.
-- **Aggregated security report** – `collectSecurityReport` runs all checks and returns a single JSON payload.
+- **Estimate who is visiting:** human-like, scripted automation, AI-agent-like or unknown, with the reasons.
+- **Watch the page:** new or changed scripts, missing security headers, and CSP, Trusted Types and Integrity-Policy violations.
+- **Sign requests without a shared secret:** the private key stays in the browser and can't be read by page code. A server helper verifies the signatures.
+- **Check integrity:** bundle hashes, patched `fetch`/`XHR`, storage and cookie changes.
 
 ## Installation
 
@@ -31,11 +13,58 @@ A comprehensive client-side security and telemetry library for modern web applic
 npm install client-trace
 ```
 
+## Quick Start
+
+```javascript
+import { startVisitorMonitoring, detectVisitor } from 'client-trace';
+
+// On page load
+startVisitorMonitoring();
+
+// Later, before a sensitive action
+const { verdict, reasons, coverage } = await detectVisitor();
+
+if (verdict === 'automation' || verdict === 'ai-agent-like') {
+  console.log('Ask for extra verification:', reasons, coverage);
+}
+```
+
+## What It Can and Cannot Tell You
+
+No browser library can reliably prove that a visitor is human. Whoever controls the browser can fake anything this library reads.
+
+- Treat every result as a hint for extra checks, not as a reason to block someone on its own.
+- `unknown` is a normal result. It means there isn't enough evidence, not that something is wrong.
+- Agents that move the real mouse, or run as an extension in someone's own browser, can look human.
+- An AI agent that drives an ordinary automated browser is reported as `automation`.
+- Some assistive tools and password managers may produce agent-like input.
+- We publish no accuracy figure, because this hasn't been measured on real traffic.
+
+### Compared With Other Open-Source Libraries
+
+Based on each project's README in December 2026:
+
+| | client-trace | [BotD](https://github.com/fingerprintjs/botd) | [FPScanner](https://github.com/antoinevastel/fpscanner) |
+|---|---|---|---|
+| Automation tools | Basic checks | Yes, more tools | Yes, more signals |
+| AI agent signals | Yes, from input behavior | Paid API only | Not listed |
+| `unknown` result with reasons | Yes | Not listed | Not listed |
+| Script and header monitoring | Yes | No | No |
+| Request signing | Yes | No | No |
+
+If you only need to identify automation tools, BotD and FPScanner check more signals.
+
+### Privacy
+
+`startVisitorMonitoring` is opt-in. It keeps only counts, timings and the last click position in memory. It doesn't store which keys were pressed or what was typed, and sends nothing anywhere.
+
+In the EU, reading device details or behavior can require consent, even for security. Check this for your site before collecting or sending results, especially with `getDeviceFingerprint`.
+
 ## Usage
 
-### Quick Start (Aggregated Report)
+### Aggregated Report
 
-The easiest way to use `client-trace` is to collect a full security report.
+`collectSecurityReport` runs all checks at once. It also includes `visitor` and `scriptInventory` if you started that monitoring.
 
 ```javascript
 import { collectSecurityReport } from 'client-trace';
@@ -276,9 +305,44 @@ console.log('Screen resolution:', components.screenResolution);
 
 ---
 
-#### 4. Bot Detection
+#### 4. Bot and AI Agent Detection
+
+##### `startVisitorMonitoring()` and `stopVisitorMonitoring()`
+
+Start and stop recording input counts and timings for `detectVisitor`. Starting again clears the earlier recording. Stopping keeps it.
+
+---
+
+##### `detectVisitor()`
+
+Estimates what kind of visitor produced the recorded input. Read [what it can and cannot tell you](#what-it-can-and-cannot-tell-you) first.
+
+**Returns:** Promise resolving to an object:
+```javascript
+{
+  verdict: 'human-like' | 'automation' | 'ai-agent-like' | 'unknown',
+  scores: { human: number, automation: number, aiAgent: number }, // 0 to 1, not probabilities
+  reasons: string[],
+  coverage: 'low' | 'medium' | 'high'                             // How much input there was to judge
+}
+```
+
+| Reason | Meaning |
+|---|---|
+| `webdriver-flag`, `headless-browser`, `automation-globals` | The browser says it is automated. Any one gives `automation` |
+| `patched-webdriver`, `platform-mismatch`, `notification-mismatch` | Browser details contradict each other. Two give `automation` |
+| `clicks-without-movement` | The mouse jumped between clicks. Needs at least three mouse clicks |
+| `instant-typing` | Keys under 10 ms apart, or text inserted in one block |
+| `scripted-clicks` | Clicks made by code. Weak, because your own page may do this |
+| `natural-movement`, `natural-typing` | Continuous movement or varied typing rhythm |
+
+`ai-agent-like` needs both `clicks-without-movement` and `instant-typing`. Visitors who only use touch usually get `unknown`.
+
+---
 
 ##### `startBehaviorMonitoring()`
+
+Records input for the older `detectBot`. For new projects, use `startVisitorMonitoring` and `detectVisitor`.
 
 Starts recording mouse movements and clicks, keeping the latest 50 of each. Call it early in the page lifecycle, because `detectBot` can only analyze what has been recorded.
 
@@ -300,7 +364,7 @@ Stops recording. Events recorded so far are kept.
 
 ##### `detectBot()`
 
-Analyzes the recorded behavior and checks for signs of a headless browser.
+Analyzes the recorded behavior and checks for signs of a headless browser. `botLikely: false` can also mean that there was too little input to judge.
 
 **Parameters:** None
 
@@ -339,6 +403,121 @@ document.getElementById('submitBtn').addEventListener('click', () => {
 ---
 
 #### 5. Security Monitoring
+
+##### `startScriptMonitoring({ allowed?, onChange? })`
+
+Lists the scripts on the page and reports new or changed ones. Useful for spotting card skimmers and unexpected third-party code.
+
+**Parameters:**
+- `allowed` (array, optional): Authorized scripts. Each entry is a URL, a URL ending in `/*`, `{ src, integrity }`, or `{ hash }` for an inline script (`sha256-<base64>`, as in CSP)
+- `onChange` (function, optional): Called with `{ type, script }` for scripts found after monitoring started. `type` is `'added'` or `'changed'`
+
+**Returns:** Nothing. Use `stopScriptMonitoring()` to stop.
+
+---
+
+##### `getScriptInventory()`
+
+Returns every script seen since `startScriptMonitoring`, including ones that were removed.
+
+**Returns:** Promise resolving to an array of objects:
+```javascript
+{
+  src: string | null,             // Absolute URL, null for inline scripts
+  inline: boolean,
+  hash: string | null,            // Inline scripts only
+  integrity: string | null,
+  firstSeen: number,              // ms since the epoch
+  authorized: boolean | null      // null if no allowed list was given
+}
+```
+
+**Example:**
+```javascript
+import { startScriptMonitoring, getScriptInventory } from 'client-trace';
+
+startScriptMonitoring({
+  allowed: ['/assets/app.js', 'https://js.stripe.com/*'],
+  onChange: ({ type, script }) => {
+    if (!script.authorized) console.warn(`Unauthorized script ${type}:`, script.src || script.hash);
+  }
+});
+
+const scripts = await getScriptInventory();
+```
+
+This detects scripts but doesn't block them. Use a Content Security Policy for that. It can miss scripts that ran and removed themselves before monitoring started, and scripts inside shadow DOM or frames.
+
+---
+
+##### `checkSecurityHeaders(url, expected)`
+
+Fetches a same-origin page and compares its headers with the values you expect.
+
+**Parameters:**
+- `url` (string): Same-origin page to check
+- `expected` (object): Header names with a string (exact match), a `RegExp`, or `true` (any value)
+
+**Returns:** Promise resolving to an object:
+```javascript
+{
+  ok: boolean,
+  missing: string[],
+  changed: { name: string, actual: string }[],
+  error?: string                  // Set only if the page could not be checked
+}
+```
+
+**Example:**
+```javascript
+import { checkSecurityHeaders } from 'client-trace';
+
+const result = await checkSecurityHeaders('/checkout', {
+  'content-security-policy': /script-src 'self'/,
+  'strict-transport-security': true
+});
+```
+
+> **PCI DSS:** Script inventory and header checks can support requirements 6.4.3 and 11.6.1 for payment pages. They don't make a site compliant on their own. You still need written justifications, alerts and a process for handling them.
+
+---
+
+##### `listenForPolicyReports(callback)`
+
+Reports CSP, Trusted Types and Integrity-Policy violations in one format. Your server must set those policies in its HTTP headers. Integrity-Policy reports need a browser with `ReportingObserver`.
+
+**Parameters:**
+- `callback` (function): Receives each violation:
+
+```javascript
+{
+  type: 'csp' | 'trusted-types' | 'integrity-policy',
+  directive: string,
+  blockedURL: string,
+  reportOnly: boolean,
+  sourceFile: string | null,
+  lineNumber: number,
+  sample: string
+}
+```
+
+**Returns:** A function that stops listening
+
+---
+
+##### `createHoneypot(form, { name? })`
+
+Adds a hidden text field that people don't see but simple bots often fill in. The field is submitted with the form, so your server can check it too.
+
+**Parameters:**
+- `form` (HTMLFormElement): The form to protect
+- `name` (string, optional): Field name (default: `website_url`)
+
+**Returns:** An object with `isTriggered()` and `remove()`
+
+Browser autofill can also fill the field, so don't reject a form for this reason alone.
+
+---
 
 ##### `detectInjections(allowedGlobals?, onDetection?)`
 
@@ -485,6 +664,66 @@ if (checkCookieChanges(snapshot)) {
 
 > **Warning:** Users can read any `secret` you ship in browser code, and can then forge signatures and session tokens or decrypt data. Have your server issue a short-lived secret for each session, and don't rely on these signatures as the only proof that a request is genuine.
 
+##### `createRequestSigner()`
+
+Signs requests with a private key that is created in the browser and can't be read by page code. **Use this instead of a shared `secret` for new projects.**
+
+**Returns:** Promise resolving to an object:
+```javascript
+{
+  keyThumbprint: string,          // Save this on your server at sign-in
+  publicKey: object,
+  persisted: boolean,             // false if the key is lost on reload, for example in some private windows
+  sign: ({ method, url, body }) => Promise<string>
+}
+```
+
+**In the browser:**
+```javascript
+import { createRequestSigner } from 'client-trace';
+
+const signer = await createRequestSigner();
+const body = JSON.stringify({ amount: 100 });
+const proof = await signer.sign({ method: 'POST', url: '/api/transfer', body });
+
+await fetch('/api/transfer', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'X-Request-Proof': proof },
+  body
+});
+```
+
+**On the server** (Node.js 20+ or an edge runtime):
+```javascript
+import { verifyRequestProof } from 'client-trace/server.js';
+
+const result = await verifyRequestProof({
+  proof: request.headers['x-request-proof'],
+  method: request.method,
+  url: 'https://example.com/api/transfer',       // Full public URL
+  body: rawBody,                                 // Before JSON parsing
+  expectedThumbprint: session.keyThumbprint,     // Saved at sign-in
+  consumeNonce: async (nonce, expiresAt) =>      // Must return true only the first time
+    (await redis.set(`nonce:${nonce}`, '1', { NX: true, PXAT: expiresAt })) === 'OK'
+});
+
+if (!result.valid) console.warn('Rejected:', result.reason);
+```
+
+- **Register the key at sign-in.** Send a proof with the login request, verify it with `expectedThumbprint: null`, and save `result.thumbprint` in the session. Without this, a proof only shows that some key signed the request.
+- Proofs expire after 60 seconds by default (`maxAgeSeconds`), so the visitor's clock must be roughly right.
+- A malicious script on your page can't copy the key, but it can still use it while the page is open.
+
+---
+
+##### `verifySignedPayload(signed, secret, { consumeNonce, maxAgeSeconds? })`
+
+Server helper for `signPayload`, imported from `client-trace/server.js`. It checks the signature, the age (300 seconds by default) and `payload.nonce`. Pass `consumeNonce: false` to skip the replay check.
+
+**Returns:** Promise resolving to `{ valid: true }` or `{ valid: false, reason }`
+
+---
+
 ##### `signPayload(payload, secret)`
 
 Signs data using HMAC-SHA256 so that your server can detect changes made in transit.
@@ -515,7 +754,7 @@ fetch('/api/secure-action', {
 });
 ```
 
-To verify on the server, sort the object keys at every level (keep array order), serialize the payload with `JSON.stringify`, append `timestamp`, and compute the HMAC-SHA256 of that string.
+To verify on the server, use `verifySignedPayload` from `client-trace/server.js`. In other languages, sort the object keys at every level (keep array order), serialize the payload with `JSON.stringify`, append `timestamp`, and compute the HMAC-SHA256 of that string.
 
 > **Changed in 2.1.0:** Earlier versions sorted only top-level keys and encoded top-level arrays differently. Update server-side verification if you sign nested objects or arrays. Signatures of flat objects are unchanged.
 
@@ -639,14 +878,20 @@ The library uses browser APIs, so your `tsconfig.json` needs `"dom"` in `lib` if
 | | `detectTimingAnomalies` | Measures DNS/TTFB to find MITM delays. |
 | **Fingerprint** | `getDeviceFingerprint` | Hashes non-unique signals (screen, OS, timezone). |
 | | `startBehaviorMonitoring` / `stopBehaviorMonitoring` | Starts and stops recording mouse moves and clicks. |
+| | `detectVisitor` | Estimates human-like, automation, AI-agent-like or unknown. |
 | | `detectBot` | Analyzes entropy of mouse moves and clicks. |
 | **Security** | `detectInjections` | Monitors DOM for new `<script>` tags. |
 | | `stopInjectionMonitoring` | Stops watching for new `<script>` tags. |
+| | `startScriptMonitoring` / `getScriptInventory` | Lists scripts and reports new or changed ones. |
+| | `checkSecurityHeaders` | Finds missing or changed security headers. |
+| | `listenForPolicyReports` | Reports CSP, Trusted Types and Integrity-Policy violations. |
+| | `createHoneypot` | Adds a hidden field that simple bots fill in. |
 | | `listenForCSPViolations` | Captures CSP violation events. |
 | | `monitorStorage` | Records checksums of `localStorage` keys. |
 | | `checkStorageIntegrity` | Checks whether monitored `localStorage` keys have changed. |
 | | `getCookieSnapshot` / `checkCookieChanges` | Detects changes to readable cookies. |
-| **Transport** | `signPayload` | Signs data with HMAC-SHA256. |
+| **Transport** | `createRequestSigner` | Signs requests with a private key that page code cannot read. |
+| | `signPayload` | Signs data with HMAC-SHA256. |
 | | `encryptTelemetry` | Encrypts data with AES-GCM. |
 | | `decryptTelemetry` | Decrypts data from `encryptTelemetry`. |
 | | `getNonce` | Generates a new random nonce on every call. |
@@ -674,4 +919,5 @@ If you’d like to contribute code:
 npm install
 npm test
 npm run test:types
+npm run test:browser   # Needs Chrome or Edge, and Node.js 22+
 ```
