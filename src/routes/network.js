@@ -3,11 +3,11 @@ export const networkRoutes = {
 
   // The hosting platform's own proxy headers are not repeated, or every visitor would look proxied
   'GET /api/network/proxy': {
-    handler: ({ res, url }) => {
+    handler: ({ responseHeaders, url }) => {
       const simulated = url.searchParams.get('simulate') === 'true';
       if (simulated) {
-        res.setHeader('Via', '1.1 simulated-proxy');
-        res.setHeader('X-Forwarded-For', '203.0.113.195'); // Reserved for documentation
+        responseHeaders.set('Via', '1.1 simulated-proxy');
+        responseHeaders.set('X-Forwarded-For', '203.0.113.195'); // Reserved for documentation
       }
       return { simulated };
     },

@@ -5,18 +5,14 @@ export class HttpError extends Error {
   }
 }
 
-export function sendJson(res, status, data) {
-  res.writeHead(status, { 'Content-Type': 'application/json' });
-  res.end(JSON.stringify(data));
-}
-
-export async function readBody(req, maxBytes) {
+export async function readBody(request, maxBytes) {
   const tooLarge = () => new HttpError(413, `Request body is larger than ${maxBytes} bytes`);
-  if (Number(req.headers['content-length']) > maxBytes) throw tooLarge();
+  if (Number(request.headers.get('content-length')) > maxBytes) throw tooLarge();
 
+  if (!request.body) return Buffer.alloc(0);
   const chunks = [];
   let size = 0;
-  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+  for await (const chunk of request.body) {
     size += chunk.length;
     if (size > maxBytes) throw tooLarge();
     chunks.push(chunk);
@@ -39,19 +35,19 @@ export function parseJsonObject(body) {
 }
 
 /** Adds CORS headers. Returns false if the website is not allowed. */
-export function applyCors(req, res, allowedOrigins) {
-  res.setHeader('Vary', 'Origin');
-  const { origin } = req.headers;
+export function applyCors(headers, responseHeaders, allowedOrigins) {
+  responseHeaders.set('Vary', 'Origin');
+  const origin = headers.get('origin');
   if (!origin) return true; // Not a cross-site browser request
   if (!allowedOrigins.includes(origin)) return false;
 
-  res.setHeader('Access-Control-Allow-Origin', origin);
-  res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Session-Id, X-Request-Proof');
-  res.setHeader('Access-Control-Expose-Headers', 'Via, X-Forwarded-For');
-  res.setHeader('Access-Control-Max-Age', '600');
+  responseHeaders.set('Access-Control-Allow-Origin', origin);
+  responseHeaders.set('Access-Control-Allow-Methods', 'GET, HEAD, POST');
+  responseHeaders.set('Access-Control-Allow-Headers', 'Content-Type, X-Session-Id, X-Request-Proof');
+  responseHeaders.set('Access-Control-Expose-Headers', 'Via, X-Forwarded-For');
+  responseHeaders.set('Access-Control-Max-Age', '600');
   // Lets detectTimingAnomalies() read DNS and first-byte times across sites
-  res.setHeader('Timing-Allow-Origin', origin);
+  responseHeaders.set('Timing-Allow-Origin', origin);
   return true;
 }
 
@@ -59,10 +55,9 @@ export function applyCors(req, res, allowedOrigins) {
  * Client address. X-Forwarded-For can be forged, so only the entries added by
  * the configured number of trusted proxies are used, counted from the right.
  */
-export function getClientIp(req, trustProxy) {
-  const direct = req.socket.remoteAddress || 'unknown';
+export function getClientIp(headers, direct, trustProxy) {
   if (trustProxy === 0) return direct;
-  const forwarded = String(req.headers['x-forwarded-for'] || '')
+  const forwarded = (headers.get('x-forwarded-for') || '')
     .split(',')
     .map((value) => value.trim())
     .filter(Boolean);

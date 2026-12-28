@@ -10,15 +10,23 @@ import {
 } from 'client-trace';
 import { createApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
+import { toNodeHandler } from '../src/node.js';
 
 const ORIGIN = 'https://demo.test';
+const SECRET = 'test secret with at least 32 characters';
 const signer = await createRequestSigner();
 let server;
 let base;
 
 async function start(options = {}) {
-  const app = createApp({ allowedOrigins: [ORIGIN], publicUrl: null, trustProxy: 0, ...options });
-  const instance = createServer(app);
+  const app = createApp({
+    allowedOrigins: [ORIGIN],
+    publicUrl: null,
+    trustProxy: 0,
+    sessionSecret: SECRET,
+    ...options,
+  });
+  const instance = createServer(toNodeHandler(app));
   await new Promise((resolve) => instance.listen(0, '127.0.0.1', resolve));
   return [instance, `http://127.0.0.1:${instance.address().port}`];
 }
@@ -177,6 +185,41 @@ describe('sessions and verification', () => {
     assert.match((await decrypt({ ...wrong, authTag: 'AAAA' })).error, /wrong format/);
   });
 
+  test('sessions work on another server with the same secret only', async () => {
+    const signed = await signPayload({ a: 1, ...getNonce() }, session.secret);
+    const verifyOn = async (sessionSecret) => {
+      const [instance, address] = await start({ sessionSecret });
+      try {
+        const response = await fetch(`${address}/api/verify/payload`, {
+          method: 'POST',
+          headers: session.headers,
+          body: JSON.stringify(signed),
+        });
+        return [response.status, (await response.json()).valid];
+      } finally {
+        await stop(instance);
+      }
+    };
+    assert.deepEqual(await verifyOn(SECRET), [200, true]);
+    assert.deepEqual(await verifyOn(`other ${SECRET}`), [401, undefined]);
+  });
+
+  test('changed session IDs are refused', async () => {
+    const [content, signature] = session.sessionId.split('.');
+    const details = JSON.parse(Buffer.from(content, 'base64url'));
+    const longer = Buffer.from(JSON.stringify({ ...details, expiresAt: 9e15 })).toString('base64url');
+    for (const id of [
+      `${longer}.${signature}`,
+      `${content}.`,
+      content,
+      `${content}.${'A'.repeat(43)}`,
+      `${session.sessionId}.x`,
+    ]) {
+      assert.equal((await post('/api/verify/token', {}, { 'X-Session-Id': id })).status, 401, id);
+    }
+    assert.ok(!Buffer.from(content, 'base64url').includes(session.secret));
+  });
+
   test('sessions expire', async () => {
     mock.timers.enable({ apis: ['Date'], now: Date.now() + 31 * 60 * 1000 });
     try {
@@ -243,13 +286,22 @@ describe('limits and settings', () => {
   });
 
   test('settings are checked at start', () => {
-    assert.deepEqual(loadConfig({ ALLOWED_ORIGINS: 'https://a.test/, http://localhost:3000' }), {
+    const { sessionSecret, ...config } = loadConfig({
+      ALLOWED_ORIGINS: 'https://a.test/, http://localhost:3000',
+    });
+    assert.ok(sessionSecret.length >= 32);
+    assert.deepEqual(config, {
       port: 5000,
       allowedOrigins: ['https://a.test', 'http://localhost:3000'],
       publicUrl: null,
       trustProxy: 0,
     });
     assert.throws(() => loadConfig({ NODE_ENV: 'production' }), /PUBLIC_URL/);
+    assert.throws(
+      () => loadConfig({ VERCEL: '1', PUBLIC_URL: 'https://a.test' }),
+      /SESSION_SECRET is required/,
+    );
+    assert.throws(() => loadConfig({ SESSION_SECRET: 'short' }), /at least 32/);
     assert.throws(() => loadConfig({ ALLOWED_ORIGINS: '*' }), /ALLOWED_ORIGINS/);
     assert.throws(() => loadConfig({ TRUST_PROXY: 'yes' }), /TRUST_PROXY/);
   });

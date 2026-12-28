@@ -8,25 +8,25 @@ const SCRIPT_CLIENTS =
 
 /** Signs of automation in the request itself. All of these can be faked or removed. */
 export function getServerSignals(headers) {
-  const userAgent = headers['user-agent'] || '';
+  const userAgent = headers.get('user-agent') || '';
   const signals = [];
   if (!userAgent) signals.push('missing-user-agent');
   if (DECLARED_AGENTS.test(userAgent)) signals.push('declared-agent');
   if (SCRIPT_CLIENTS.test(userAgent)) signals.push('script-client');
-  if (!headers['accept-language']) signals.push('missing-accept-language');
+  if (!headers.get('accept-language')) signals.push('missing-accept-language');
   // Web Bot Auth. The signature is not checked here, so this is only a claim
-  if (headers['signature-agent']) signals.push('claims-agent-identity');
+  if (headers.get('signature-agent')) signals.push('claims-agent-identity');
   return signals;
 }
 
 export const visitorRoutes = {
   'POST /api/visitor': {
-    handler: ({ req, body }) => {
+    handler: ({ headers, body }) => {
       const { verdict } = parseJsonObject(body);
       if (!VERDICTS.includes(verdict)) {
         throw new HttpError(400, `verdict must be one of: ${VERDICTS.join(', ')}`);
       }
-      const serverSignals = getServerSignals(req.headers);
+      const serverSignals = getServerSignals(headers);
       const isSuspicious = ['automation', 'ai-agent-like'].includes(verdict) || serverSignals.length > 0;
 
       let note = 'No sign of automation. This is not proof that the visitor is human.';
@@ -45,14 +45,13 @@ export const visitorRoutes = {
 
   // Browsers send reports in several formats. The demo only confirms that they arrive
   'POST /api/reports': {
-    handler: ({ res, body }) => {
+    handler: ({ body }) => {
       try {
         JSON.parse(body.toString('utf8'));
       } catch {
         throw new HttpError(400, 'Report must be valid JSON');
       }
-      res.writeHead(204);
-      res.end();
+      return new Response(null, { status: 204 });
     },
   },
 };

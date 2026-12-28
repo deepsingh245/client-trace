@@ -27,3 +27,6 @@ Thumbs.db
 
 # Backend specific
 test/backend/node_modules/
+
+# Vercel
+.vercel/

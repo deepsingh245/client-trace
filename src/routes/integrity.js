@@ -4,12 +4,8 @@ const BUNDLE = "console.log('Valid Bundle');";
 const TAMPERED_BUNDLE = `${BUNDLE}\n// This line was added by an attacker`;
 const BUNDLE_HASH = createHash('sha256').update(BUNDLE).digest('hex');
 
-const sendScript =
-  (content) =>
-  ({ res }) => {
-    res.writeHead(200, { 'Content-Type': 'text/javascript' });
-    res.end(content);
-  };
+const sendScript = (content) => () =>
+  new Response(content, { headers: { 'Content-Type': 'text/javascript' } });
 
 export const integrityRoutes = {
   'GET /api/integrity/bundle': { handler: sendScript(BUNDLE) },

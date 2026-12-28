@@ -1,5 +1,5 @@
-import { createHmac, randomBytes } from 'node:crypto';
-import { applyCors, getClientIp, HttpError, readBody, sendJson } from './http.js';
+import { applyCors, getClientIp, HttpError, readBody } from './http.js';
+import { createSessions } from './sessions.js';
 import { createStore } from './store.js';
 import { integrityRoutes } from './routes/integrity.js';
 import { networkRoutes } from './routes/network.js';
@@ -12,7 +12,7 @@ const REQUESTS_PER_MINUTE = 300;
 
 /**
  * Each route is `'METHOD /path': { handler, session?, limit?, maxBytes? }`.
- * A handler returns the JSON response, or sends the response itself and returns nothing.
+ * A handler returns the data to send as JSON, or a Response.
  */
 const routes = {
   ...networkRoutes,
@@ -23,22 +23,23 @@ const routes = {
 };
 const paths = new Set(Object.keys(routes).map((key) => key.split(' ')[1]));
 
-export function createApp({ allowedOrigins, publicUrl, trustProxy }) {
+/**
+ * Creates the app as a function from a web-standard Request to a Response.
+ * `path` is the address the visitor used, with its query. `ip` is the direct connection's address.
+ */
+export function createApp({ allowedOrigins, publicUrl, trustProxy, sessionSecret }) {
   const store = createStore();
-  const ipSalt = randomBytes(32); // New on every start, so hashes cannot be linked over time
+  const sessions = createSessions(sessionSecret);
 
-  async function handle(req, res) {
-    const isAllowed = applyCors(req, res, allowedOrigins);
+  async function handle(request, { path, ip: directIp }, responseHeaders) {
+    const { headers } = request;
+    const isAllowed = applyCors(headers, responseHeaders, allowedOrigins);
     if (!isAllowed) throw new HttpError(403, 'This website is not allowed to use the server');
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204);
-      res.end();
-      return;
-    }
+    if (request.method === 'OPTIONS') return new Response(null, { status: 204 });
 
-    if (!req.url.startsWith('/')) throw new HttpError(400, 'Invalid address');
-    const url = new URL(`http://localhost${req.url}`);
-    const method = req.method === 'HEAD' ? 'GET' : req.method;
+    if (!path.startsWith('/')) throw new HttpError(400, 'Invalid address');
+    const url = new URL(`http://localhost${path}`);
+    const method = request.method === 'HEAD' ? 'GET' : request.method;
     const name = `${method} ${url.pathname}`;
     const route = Object.hasOwn(routes, name) ? routes[name] : null;
     if (!route) {
@@ -47,52 +48,51 @@ export function createApp({ allowedOrigins, publicUrl, trustProxy }) {
         : new HttpError(404, 'Not found');
     }
 
-    const ip = getClientIp(req, trustProxy);
+    const ip = getClientIp(headers, directIp, trustProxy);
     const isWithinLimit =
       store.takeRequest(ip, REQUESTS_PER_MINUTE) &&
       (!route.limit || store.takeRequest(`${ip} ${name}`, route.limit));
     if (!isWithinLimit) {
-      res.setHeader('Retry-After', '60');
+      responseHeaders.set('Retry-After', '60');
       throw new HttpError(429, 'Too many requests, try again in a minute');
     }
 
     let session = null;
     if (route.session) {
-      session = store.getSession(req.headers['x-session-id']);
+      session = sessions.open(headers.get('x-session-id'));
       if (!session) throw new HttpError(401, 'Session is missing or expired');
     }
 
     const result = await route.handler({
-      req,
-      res,
+      method,
+      headers,
+      responseHeaders,
       url,
       store,
+      sessions,
       session,
-      body: method === 'GET' ? null : await readBody(req, route.maxBytes || DEFAULT_MAX_BYTES),
-      publicUrl: `${publicUrl || `http://${req.headers.host}`}${req.url}`,
-      hashedIp: createHmac('sha256', ipSalt).update(ip).digest('hex'),
+      body: method === 'GET' ? null : await readBody(request, route.maxBytes || DEFAULT_MAX_BYTES),
+      publicUrl: `${publicUrl || `http://${headers.get('host')}`}${path}`,
+      hashedIp: sessions.hashIp(ip),
     });
-    if (result !== undefined) sendJson(res, 200, result);
+    return result instanceof Response ? result : Response.json(result);
   }
 
-  return async (req, res) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Cache-Control', 'no-store');
+  return async (request, connection) => {
+    const headers = new Headers({ 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' });
+    let response;
     try {
-      await handle(req, res);
+      response = await handle(request, connection, headers);
     } catch (error) {
       const status = error instanceof HttpError ? error.status : 500;
       if (status === 500) console.error('Unexpected error:', error);
-      if (res.headersSent) {
-        res.end();
-        return;
-      }
-      if (!req.complete) {
-        // The rest of the body is not wanted
-        res.setHeader('Connection', 'close');
-        res.once('finish', () => setTimeout(() => req.destroy(), 100));
-      }
-      sendJson(res, status, { error: status === 500 ? 'Internal server error' : error.message });
+      const message = status === 500 ? 'Internal server error' : error.message;
+      response = Response.json({ error: message }, { status });
     }
+    response.headers.forEach((value, name) => headers.set(name, value));
+    return new Response(request.method === 'HEAD' ? null : response.body, {
+      status: response.status,
+      headers,
+    });
   };
 }

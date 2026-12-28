@@ -46,10 +46,10 @@ export async function decryptTelemetry(encrypted, secret) {
 export const verifyRoutes = {
   'POST /api/verify/request': {
     session: true,
-    handler: ({ req, body, store, session, publicUrl }) =>
+    handler: ({ method, headers, body, store, session, publicUrl }) =>
       verifyRequestProof({
-        proof: req.headers['x-request-proof'],
-        method: req.method,
+        proof: headers.get('x-request-proof'),
+        method,
         url: publicUrl,
         body,
         expectedThumbprint: session.thumbprint,
@@ -67,8 +67,8 @@ export const verifyRoutes = {
 
   'POST /api/verify/token': {
     session: true,
-    handler: ({ req, body, session }) =>
-      verifySessionToken(String(parseJsonObject(body).token), session, req.headers['user-agent']),
+    handler: ({ headers, body, session }) =>
+      verifySessionToken(String(parseJsonObject(body).token), session, headers.get('user-agent')),
   },
 
   'POST /api/verify/decrypt': {
