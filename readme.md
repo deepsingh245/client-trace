@@ -2,6 +2,8 @@
 
 Bot detection, AI agent detection, device fingerprinting and client-side security for web apps. Zero dependencies, runs in the browser, TypeScript types included.
 
+**[Try the live demo](https://client-trace-demo.vercel.app)** to see how the page sees you and to test each feature in your browser.
+
 - **Estimate who is visiting:** human-like, scripted automation, AI-agent-like or unknown, with the reasons.
 - **Watch the page:** new or changed scripts, missing security headers, and CSP, Trusted Types and Integrity-Policy violations.
 - **Sign requests without a shared secret:** the private key stays in the browser and can't be read by page code. A server helper verifies the signatures.
