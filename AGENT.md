@@ -9,7 +9,7 @@ This file is for AI assistants working on this codebase. Read it before making c
 **client-trace** is a zero-dependency, browser-native security and telemetry library for web applications. It provides modular functions to detect tampering, identify devices, monitor behavior, and secure data transport — all using the Web Crypto API.
 
 - **npm**: `client-trace`
-- **Version**: 2.0.1
+- **Version**: 2.1.0
 - **Type**: ES module (`"type": "module"`)
 - **Entry**: `index.js` → `src/index.js`
 - **License**: ISC
@@ -104,7 +104,7 @@ All functions are re-exported from `src/index.js`. Import them directly or use `
 | `signPayload(payload, secret)` | `src/transport/signing.js` | Signs a payload with HMAC-SHA256; uses sorted-key canonical JSON for determinism |
 | `encryptTelemetry(payload, secret)` | `src/transport/encryption.js` | AES-256-GCM encryption with PBKDF2 key derivation (100k iterations), salt, IV, auth tag |
 | `decryptTelemetry(encryptedData, secret)` | `src/transport/encryption.js` | Decrypts AES-256-GCM output from `encryptTelemetry` |
-| `getNonce()` | `src/transport/nonce.js` | Generates/rotates a 16-byte random nonce every 24 hours (stored in localStorage) |
+| `getNonce()` | `src/transport/nonce.js` | Returns `{ nonce }`, a new 16-byte random value (hex) on every call |
 
 ### Aggregated Report
 
@@ -165,7 +165,7 @@ Anything touching `crypto.subtle` or `fetch` is `async`. Behavioral monitoring (
 ### Security patterns
 - HMAC-SHA256 for signing (includes timestamp to prevent reuse)
 - AES-256-GCM with PBKDF2 (100k iterations, random salt per encryption)
-- Nonces rotate every 24 hours
+- Nonces are new on every call; the server must reject ones it has already seen
 - Canonical JSON (keys sorted at every level) for deterministic signing — never sign raw `JSON.stringify`
 
 ### Behavioral limits
@@ -191,7 +191,7 @@ Anything touching `crypto.subtle` or `fetch` is `async`. Behavioral monitoring (
 
 ## Testing Notes
 
-Tests live in `__tests__/` and run with Jest. They cover encryption, signing, injection and timing detection; other modules are not covered yet. Jest runs in a Node.js environment, so browser-API-dependent functions require mocking (`window`, `crypto.subtle`, `fetch`, `navigator`, etc.) to be testable.
+Tests live in `__tests__/` and run with Jest. They cover encryption, signing, nonces, injection and timing detection; other modules are not covered yet. Jest runs in a Node.js environment, so browser-API-dependent functions require mocking (`window`, `crypto.subtle`, `fetch`, `navigator`, etc.) to be testable.
 
 When adding tests:
 - Mock browser globals at the top of the test file
