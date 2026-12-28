@@ -18,7 +18,8 @@ export async function detectTimingAnomalies(url, thresholds = { dns: 100, ttfb: 
         const totalDuration = performance.now() - start;
 
         // Get detailed entries if available
-        const entries = performance.getEntriesByName(url);
+        // Entries are recorded under absolute URLs, so resolve relative ones first
+        const entries = performance.getEntriesByName(new URL(url, document.baseURI).href);
         let metrics = { totalDuration };
         let anomaly = false;
 

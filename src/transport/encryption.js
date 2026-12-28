@@ -74,6 +74,9 @@ export async function encryptTelemetry(payload, secret) {
 
 /**
  * Decrypts a payload (Client-side helper, mostly for verification/testing).
+ * @param {{ iv: string, ciphertext: string, authTag: string, salt: string }} encryptedData - Output of encryptTelemetry.
+ * @param {string} secret - The shared secret.
+ * @returns {Promise<any>} - The original payload. Rejects if the data was modified or the secret is wrong.
  */
 export async function decryptTelemetry(encryptedData, secret) {
     const fromBase64 = (str) => {
@@ -88,6 +91,12 @@ export async function decryptTelemetry(encryptedData, secret) {
     const salt = fromBase64(encryptedData.salt);
     const iv = fromBase64(encryptedData.iv);
     const ciphertext = fromBase64(encryptedData.ciphertext);
+    const authTag = fromBase64(encryptedData.authTag);
+
+    // Web Crypto expects the authentication tag appended to the ciphertext
+    const encrypted = new Uint8Array(ciphertext.length + authTag.length);
+    encrypted.set(ciphertext);
+    encrypted.set(authTag, ciphertext.length);
 
     const key = await deriveKey(secret, salt);
 
@@ -97,7 +106,7 @@ export async function decryptTelemetry(encryptedData, secret) {
             iv: iv
         },
         key,
-        ciphertext
+        encrypted
     );
 
     const decoder = new TextDecoder();

@@ -9,20 +9,20 @@ A comprehensive client-side security and telemetry library for modern web applic
 - **Device Fingerprinting**: Lightweight, privacy-friendly device identification.
 - **Bot Detection**: Analyze mouse movements and click patterns to identify bots.
 - **Security Monitoring**: Detect script injections, CSP violations, and local storage tampering.
-- **Secure Transport**: End-to-end encryption (AES-GCM), payload signing (HMAC), and replay protection.
+- **Secure Transport**: End-to-end encryption (AES-GCM), payload signing (HMAC), and nonces for server-side replay checks.
 ## Use Cases
 
 - **Client‑side bundle integrity verification** – `verifyBundleIntegrity` ensures the running JavaScript bundle matches a known hash.
 - **Session‑token generation** – `generateSessionToken` creates a signed token for API calls.
 - **Network‑level API tampering detection** – `detectNetworkAPITampering` flags monkey‑patched `fetch`/`XHR`.
-- **Proxy / VPN detection** – `detectProxy` measures latency and header anomalies.
+- **Proxy / VPN detection** – `detectProxy` checks response headers for proxy signatures.
 - **Timing‑anomaly detection** – `detectTimingAnomalies` spots abnormal round‑trip times.
 - **Device fingerprinting** – `getDeviceFingerprint` builds a privacy‑friendly device identifier.
 - **Bot / headless‑browser detection** – `detectBot` analyses mouse entropy, rapid clicks, and headless flags.
 - **Script‑injection monitoring** – `detectInjections` watches for unexpected `<script>` tags.
 - **CSP violation listener** – `listenForCSPViolations` aggregates CSP breach events.
 - **Local‑storage tampering detection** – `checkStorageIntegrity` validates stored data integrity.
-- **Secure transport helpers** – `signPayload`, `encryptTelemetry`, `getNonce` provide signing, encryption, and replay protection.
+- **Secure transport helpers** – `signPayload`, `encryptTelemetry`, `getNonce` provide signing, encryption, and nonces for server-side replay checks.
 - **Aggregated security report** – `collectSecurityReport` runs all checks and returns a single JSON payload.
 
 ## Installation
@@ -42,11 +42,11 @@ import { collectSecurityReport } from 'client-trace';
 
 const config = {
   bundleUrl: '/assets/main.js',
-  expectedBundleHash: 'sha256-hash-of-your-bundle', // Optional
+  expectedBundleHash: 'your-64-character-hex-sha256', // Optional, hex without a prefix
   pingUrl: '/api/ping', // For proxy/timing detection
   userUniqueId: 'user-123', // For session token
   hashedIp: 'hash-of-ip', // Provided by server
-  secret: 'your-shared-secret' // For signing/encryption
+  secret: 'your-shared-secret' // For session token
 };
 
 collectSecurityReport(config).then(report => {
@@ -61,21 +61,21 @@ You can also import and use individual modules as needed.
 
 #### 1. Bundle Integrity
 
-##### `verifyBundleIntegrity(bundleUrl, expectedHash)`
+##### `verifyBundleIntegrity(bundleUrl, expectedHash, onIntegrityFail?)`
 
-Verifies that your client bundle hasn't been tampered with by comparing its SHA-256 hash against a known good hash.
+Fetches your client bundle and compares its SHA-256 hash with a known good hash.
 
 **Parameters:**
-- `bundleUrl` (string): URL to the JavaScript bundle file (e.g., `/assets/main.js` or `/js/app.bundle.js`)
-- `expectedHash` (string): Expected SHA-256 hash of the unmodified bundle
+- `bundleUrl` (string): URL to the JavaScript bundle file (e.g., `/assets/main.js`)
+- `expectedHash` (string): Expected SHA-256 hash as lowercase hex, without a `sha256-` prefix
+- `onIntegrityFail` (function, optional): Called with `{ expected, actual, url }` when the hashes differ. Not called when the bundle can't be fetched
 
 **Returns:** Promise resolving to an object:
 ```javascript
 {
-  integrityOk: boolean,      // true if hash matches, false if tampered
-  actualHash: string,         // SHA-256 hash of the current bundle
-  expectedHash: string,       // The hash you provided
-  error?: string              // Error message if hash couldn't be computed
+  integrityOk: boolean,       // true if the hash matches
+  actualHash: string | null,  // SHA-256 hash (hex) of the bundle, null if the check could not run
+  error?: string              // Set only if the bundle could not be fetched or hashed
 }
 ```
 
@@ -83,39 +83,40 @@ Verifies that your client bundle hasn't been tampered with by comparing its SHA-
 ```javascript
 import { verifyBundleIntegrity } from 'client-trace';
 
-verifyBundleIntegrity('/assets/main.js', 'sha256-abc123def456').then(result => {
-  if (!result.integrityOk) {
-    console.error('ALERT: Bundle has been modified!');
-    console.error('Expected:', result.expectedHash);
-    console.error('Actual:', result.actualHash);
-    // Consider blocking the app or alerting the user
-  } else {
-    console.log('Bundle integrity verified ✓');
-  }
-});
+const expectedHash = 'your-64-character-hex-sha256';
+const result = await verifyBundleIntegrity('/assets/main.js', expectedHash);
+
+if (result.error) {
+  console.error('Could not check the bundle:', result.error);
+} else if (!result.integrityOk) {
+  console.error('Bundle has been modified. Actual hash:', result.actualHash);
+}
 ```
 
 ---
 
-##### `generateSessionToken(userUniqueId, hashedIp, secret, expiryTime)`
+##### `generateSessionToken(userUniqueId, hashedIp, secret, timestampBucketSize?)`
 
-Creates a cryptographically signed token that binds a user to their IP address and user agent, preventing session token reuse across different machines/networks.
+Creates an HMAC-SHA256 signed token that binds a user to their hashed IP address and user agent.
 
 **Parameters:**
-- `userUniqueId` (string): Unique identifier for the user (e.g., user ID from your system)
-- `hashedIp` (string): Server-provided hash of the user's IP (for privacy). Your server should compute this
-- `secret` (string): Shared secret between client and server (minimum 32 characters recommended)
-- `expiryTime` (number, optional): Token expiration time in milliseconds from now (default: 1 hour)
+- `userUniqueId` (string): Unique identifier for the user
+- `hashedIp` (string): Hash of the user's IP, computed by your server
+- `secret` (string): Shared secret used for signing
+- `timestampBucketSize` (number, optional): Size of the time bucket in milliseconds (default: `300000`, 5 minutes)
+
+The token has no expiry field. It contains `timeBucket`, which is the current time divided by the bucket size and rounded down, so your server can reject tokens from old buckets.
 
 **Returns:** Promise resolving to an object:
 ```javascript
 {
-  token: string,              // Signed JWT-like token
-  signature: string,          // HMAC-SHA256 signature
-  issuedAt: number,           // Timestamp when token was created
-  expiresAt: number,          // Timestamp when token expires
-  userUniqueId: string,       // The user ID encoded in the token
-  metadata: object            // Additional claims (IP, UA, etc.)
+  sessionToken: string,       // "v1.<base64 JSON components>.<hex signature>"
+  components: {
+    userUniqueId: string,
+    hashedIp: string,
+    userAgent: string,
+    timeBucket: number
+  }
 }
 ```
 
@@ -123,41 +124,33 @@ Creates a cryptographically signed token that binds a user to their IP address a
 ```javascript
 import { generateSessionToken } from 'client-trace';
 
-const token = await generateSessionToken(
+const { sessionToken } = await generateSessionToken(
   'user-456',
   'hash-of-ip-from-server',
-  'your-secure-shared-secret-32chars',
-  3600000  // 1 hour
+  'your-shared-secret'
 );
 
-// Send this token with API requests
 fetch('/api/secure-endpoint', {
-  headers: {
-    'X-Session-Token': token.token
-  }
+  headers: { 'X-Session-Token': sessionToken }
 });
-
-console.log('Token expires at:', new Date(token.expiresAt));
 ```
 
 ---
 
 #### 2. Network Tampering Detection
 
-##### `detectNetworkAPITampering()`
+##### `detectNetworkAPITampering(onTamperDetected?)`
 
-Checks if the native `fetch` and `XHR` (XMLHttpRequest) APIs have been monkey-patched or replaced, which could indicate malicious browser extensions or script injection.
+Checks whether `fetch` or `XMLHttpRequest` have been monkey-patched. Browser extensions can cause this, but so can legitimate monitoring tools.
 
-**Parameters:** None
+**Parameters:**
+- `onTamperDetected` (function, optional): Called with the result when tampering is found
 
 **Returns:** An object:
 ```javascript
 {
-  tampered: boolean,                    // true if any tampering detected
-  tamperedFunctions: string[],          // List of tampered functions (e.g., ['fetch', 'XMLHttpRequest'])
-  fetchIsNative: boolean,               // true if fetch is original
-  xhrIsNative: boolean,                 // true if XMLHttpRequest is original
-  details: object                       // Detailed analysis of each API
+  tampered: boolean,
+  tamperedFunctions: string[]  // Any of 'fetch', 'XMLHttpRequest.prototype.open', 'XMLHttpRequest.prototype.send'
 }
 ```
 
@@ -168,19 +161,7 @@ import { detectNetworkAPITampering } from 'client-trace';
 const result = detectNetworkAPITampering();
 
 if (result.tampered) {
-  console.warn('⚠️ Network APIs have been modified!');
-  console.warn('Tampered functions:', result.tamperedFunctions);
-  
-  if (!result.fetchIsNative) {
-    console.warn('fetch has been intercepted - consider blocking requests');
-  }
-  if (!result.xhrIsNative) {
-    console.warn('XMLHttpRequest has been intercepted - consider blocking requests');
-  }
-  
-  // Take defensive action (e.g., stop sending sensitive data)
-} else {
-  console.log('Network APIs are clean ✓');
+  console.warn('Modified network functions:', result.tamperedFunctions);
 }
 ```
 
@@ -188,21 +169,17 @@ if (result.tampered) {
 
 ##### `detectProxy(pingUrl)`
 
-Detects if the user is behind a proxy or VPN by analyzing response headers (like `X-Forwarded-For`, `CF-Connecting-IP`) and measuring latency anomalies.
+Sends a `HEAD` request and looks for proxy-related response headers: `via`, `x-forwarded-for`, `x-cache`, `x-varnish`, `x-bluecoat-via`, `cf-ray` and `fastly-client-ip`. A CDN in front of your own server also sets some of these.
 
 **Parameters:**
-- `pingUrl` (string): URL endpoint on your server to ping for latency testing (e.g., `/api/ping`)
+- `pingUrl` (string): Endpoint to request (e.g., `/api/ping`)
 
 **Returns:** Promise resolving to an object:
 ```javascript
 {
-  proxyDetected: boolean,                // true if proxy/VPN indicators found
-  confidence: number,                    // 0-1 score indicating likelihood
-  indicators: string[],                  // List of detected proxy signs (e.g., ['x-forwarded-for', 'unusual-latency'])
-  headerAnalysis: object,                // Proxy-related headers detected
-  latencyMs: number,                     // Round-trip latency to ping endpoint
-  isHighLatency: boolean,                // true if latency exceeds threshold
-  details: object                        // Full analysis
+  proxyLikely: boolean,       // true if any proxy header was found
+  detectedHeaders?: object,   // All readable response headers. Missing if the request failed
+  error?: string              // Set only if the request failed
 }
 ```
 
@@ -210,47 +187,40 @@ Detects if the user is behind a proxy or VPN by analyzing response headers (like
 ```javascript
 import { detectProxy } from 'client-trace';
 
-const proxyCheck = await detectProxy('/api/ping');
+const result = await detectProxy('/api/ping');
 
-console.log('Latency:', proxyCheck.latencyMs, 'ms');
-console.log('High latency:', proxyCheck.isHighLatency);
-
-if (proxyCheck.proxyDetected) {
-  console.warn(`Proxy/VPN detected with ${(proxyCheck.confidence * 100).toFixed(0)}% confidence`);
-  console.warn('Indicators:', proxyCheck.indicators);
-  
-  // Optional: apply stricter security measures
-  if (proxyCheck.confidence > 0.8) {
-    console.warn('High confidence proxy detected - consider additional verification');
-  }
-} else {
-  console.log('No proxy detected ✓');
+if (result.error) {
+  console.error('Proxy check failed:', result.error);
+} else if (result.proxyLikely) {
+  console.warn('Proxy headers found:', result.detectedHeaders);
 }
 ```
 
 ---
 
-##### `detectTimingAnomalies(options)`
+##### `detectTimingAnomalies(url, thresholds?)`
 
-Measures DNS lookup time, TTFB (Time To First Byte), and total request time to detect Man-in-the-Middle (MITM) attacks or unusual network conditions.
+Sends one `HEAD` request and flags it if DNS lookup or time to first byte is unusually slow.
 
 **Parameters:**
-- `options` (object, optional):
-  - `testUrl` (string): URL to test (default: `/api/ping`)
-  - `iterations` (number): Number of requests to measure (default: 5)
-  - `thresholdMs` (number): Latency threshold in milliseconds (default: 1000)
+- `url` (string): URL to measure, absolute or relative
+- `thresholds` (object, optional): Replaces the defaults as a whole, so pass both values
+  - `dns` (number): Max DNS lookup time in milliseconds (default: `100`)
+  - `ttfb` (number): Max time to first byte in milliseconds (default: `200`)
+
+If no timing entry is found, the total duration is compared with `dns + ttfb + 50` instead.
 
 **Returns:** Promise resolving to an object:
 ```javascript
 {
-  anomalyDetected: boolean,              // true if timing is abnormal
-  averageLatencyMs: number,              // Average latency across all requests
-  minLatencyMs: number,                  // Minimum latency observed
-  maxLatencyMs: number,                  // Maximum latency observed
-  variance: number,                      // Variance in latencies (high = inconsistent)
-  outliers: number[],                    // Individual latencies that are outliers
-  isConsistent: boolean,                 // true if latencies are consistent
-  mitmLikely: boolean                    // true if MITM attack indicators present
+  anomaly: boolean,
+  metrics?: {                 // Missing if the request failed
+    totalDuration: number,    // Milliseconds
+    dns?: number,             // dns, ttfb and tcp are set only when a timing entry was found
+    ttfb?: number,
+    tcp?: number
+  },
+  error?: string              // Set only if the request failed
 }
 ```
 
@@ -258,22 +228,10 @@ Measures DNS lookup time, TTFB (Time To First Byte), and total request time to d
 ```javascript
 import { detectTimingAnomalies } from 'client-trace';
 
-const timingReport = await detectTimingAnomalies({
-  testUrl: '/api/ping',
-  iterations: 10,
-  thresholdMs: 1500
-});
+const timing = await detectTimingAnomalies('/api/ping', { dns: 150, ttfb: 500 });
 
-console.log('Average latency:', timingReport.averageLatencyMs, 'ms');
-
-if (timingReport.anomalyDetected) {
-  console.warn('⚠️ Timing anomalies detected!');
-  console.warn('MITM likely:', timingReport.mitmLikely);
-  console.warn('Variance:', timingReport.variance, '(high = inconsistent)');
-  
-  if (timingReport.mitmLikely) {
-    // Consider enhanced security measures
-  }
+if (timing.anomaly) {
+  console.warn('Slow network timing:', timing.metrics);
 }
 ```
 
@@ -283,26 +241,26 @@ if (timingReport.anomalyDetected) {
 
 ##### `getDeviceFingerprint()`
 
-Generates a lightweight, privacy-friendly fingerprint of the user's device by hashing non-unique signals like screen resolution, OS, timezone, and browser capabilities.
+Collects device and browser signals and hashes them.
 
 **Parameters:** None
 
 **Returns:** Promise resolving to an object:
 ```javascript
 {
-  fingerprintHash: string,               // SHA-256 hash of all fingerprint components
+  fingerprintHash: string,          // SHA-256 hash (hex) of the components
   components: {
-    screenResolution: string,            // e.g., "1920x1080"
-    colorDepth: number,                  // e.g., 24
-    timezone: string,                    // e.g., "UTC-5"
-    language: string,                    // Browser language, e.g., "en-US"
-    platform: string,                    // e.g., "Win32", "MacIntel"
-    hardwareConcurrency: number,         // Number of CPU cores
-    deviceMemory: number,                // RAM in GB (approximate)
-    canvasFingerprint: string,           // Hash of canvas rendering capabilities
-    webglRenderer: string                // GPU renderer info
-  },
-  stability: number                      // 0-1: likelihood fingerprint stays same over time
+    userAgent: string,
+    language: string,               // e.g., "en-US"
+    languages: string[],
+    platform: string,               // e.g., "Win32", "MacIntel"
+    hardwareConcurrency: number,    // Number of logical CPU cores
+    deviceMemory?: number,          // Approximate RAM in GB, not available in every browser
+    screenResolution: string,       // e.g., "1920x1080"
+    colorDepth: number,             // e.g., 24
+    timezone: string,               // e.g., "Europe/Paris"
+    touchSupport: boolean
+  }
 }
 ```
 
@@ -310,21 +268,10 @@ Generates a lightweight, privacy-friendly fingerprint of the user's device by ha
 ```javascript
 import { getDeviceFingerprint } from 'client-trace';
 
-const fingerprint = await getDeviceFingerprint();
+const { fingerprintHash, components } = await getDeviceFingerprint();
 
-console.log('Device fingerprint:', fingerprint.fingerprintHash);
-console.log('Screen resolution:', fingerprint.components.screenResolution);
-console.log('CPU cores:', fingerprint.components.hardwareConcurrency);
-console.log('Fingerprint stability:', fingerprint.stability); // Higher = more stable
-
-// Store for session tracking (not for device tracking across days)
-sessionStorage.setItem('deviceId', fingerprint.fingerprintHash);
-
-// Can be sent to server for additional analysis
-fetch('/api/telemetry', {
-  method: 'POST',
-  body: JSON.stringify({ fingerprint: fingerprint.fingerprintHash })
-});
+console.log('Device fingerprint:', fingerprintHash);
+console.log('Screen resolution:', components.screenResolution);
 ```
 
 ---
@@ -333,248 +280,225 @@ fetch('/api/telemetry', {
 
 ##### `startBehaviorMonitoring()`
 
-Initiates tracking of user behavior signals (mouse movements, click patterns, keyboard activity) in the background. **Call this as early as possible** in your page lifecycle (e.g., in a script tag in `<head>`).
+Starts recording mouse movements and clicks, keeping the latest 50 of each. Call it early in the page lifecycle, because `detectBot` can only analyze what has been recorded.
 
 **Parameters:** None
 
-**Returns:** void
+**Returns:** Nothing
 
-**Example:**
-```javascript
-import { startBehaviorMonitoring } from 'client-trace';
+---
 
-// Call immediately on page load
-startBehaviorMonitoring();
-console.log('Behavior monitoring started');
-```
+##### `stopBehaviorMonitoring()`
+
+Stops recording. Events recorded so far are kept.
+
+**Parameters:** None
+
+**Returns:** Nothing
 
 ---
 
 ##### `detectBot()`
 
-Analyzes collected behavior data to detect if the current user is likely a bot or headless browser.
+Analyzes the recorded behavior and checks for signs of a headless browser.
 
 **Parameters:** None
 
 **Returns:** An object:
 ```javascript
 {
-  botLikely: boolean,                    // true if bot-like behavior detected
-  confidence: number,                    // 0-1: how confident we are
+  botLikely: boolean,
   signals: {
-    mouseEntropy: number,                // Randomness of mouse movements (low = bot-like)
-    rapidClickCount: number,             // Number of unnaturally rapid clicks
-    hasMouseMovement: boolean,            // true if any mouse movement detected
-    hasClickActivity: boolean,            // true if any clicks detected
-    hasKeyboardActivity: boolean,         // true if any keyboard input detected
-    headlessBrowserIndicators: boolean,  // true if running in headless browser
-    screenTouchCapable: boolean           // true if device has touch screen
-  },
-  botScore: number                       // 0-1: overall bot likelihood score
+    entropy: number,          // Randomness of mouse direction (low = bot-like), 0 with fewer than 5 movements
+    rapidClicks: boolean,     // true if more than 3 clicks came less than 50 ms after the previous one
+    headless: boolean,        // true if the browser looks automated
+    movementCount: number     // Recorded mouse movements, at most 50
+  }
 }
 ```
 
 **Example:**
 ```javascript
-import { startBehaviorMonitoring, detectBot } from 'client-trace';
+import { startBehaviorMonitoring, stopBehaviorMonitoring, detectBot } from 'client-trace';
 
 // On page load
 startBehaviorMonitoring();
 
-// Later, before a sensitive action (e.g., form submission)
+// Later, before a sensitive action
 document.getElementById('submitBtn').addEventListener('click', () => {
-  const botCheck = detectBot();
-  
-  console.log('Bot likelihood:', (botCheck.botScore * 100).toFixed(0) + '%');
-  
-  if (botCheck.botLikely) {
-    console.warn('🤖 Bot-like behavior detected!', botCheck.signals);
-    
-    // Options:
-    // 1. Show CAPTCHA
-    // 2. Block submission
-    // 3. Send to server for additional verification
-    if (botCheck.confidence > 0.9) {
-      alert('Please complete a CAPTCHA to continue');
-      return;
-    }
-  }
-  
-  // Proceed with form submission
-  console.log('Behavior looks human ✓');
-});
+  const { botLikely, signals } = detectBot();
 
-// Additional signal details
-console.log('Mouse entropy:', botCheck.signals.mouseEntropy, '(0=none, 1=highly random)');
-console.log('Rapid clicks:', botCheck.signals.rapidClickCount);
-console.log('Headless browser:', botCheck.signals.headlessBrowserIndicators);
+  if (botLikely) {
+    console.warn('Bot-like behavior detected:', signals);
+  }
+
+  stopBehaviorMonitoring();
+});
 ```
 
 ---
 
 #### 5. Security Monitoring
 
-##### `detectInjections()`
+##### `detectInjections(allowedGlobals?, onDetection?)`
 
-Monitors the DOM for unexpected `<script>` tags that could indicate malicious script injection or XSS attacks.
+Checks for global variables that browser extensions often add, and starts watching the DOM for new `<script>` tags.
 
-**Parameters:** None
+**Parameters:**
+- `allowedGlobals` (string[], optional): Names that should not be reported. The names checked are `chrome`, `browser`, `safari`, `firefox` and `__REACT_DEVTOOLS_GLOBAL_HOOK__`. Chrome defines `chrome` itself, so you will usually want to allow it
+- `onDetection` (function, optional): Called with `{ type: 'script_injection', src }` for each new script. `src` is `'inline'` for scripts without a URL
 
 **Returns:** An object:
 ```javascript
 {
-  injectionsDetected: boolean,           // true if unknown scripts found
-  injectedScripts: Array<{
-    src: string,                         // Script URL or 'inline'
-    trusted: boolean,                    // false if not in whitelist
-    timestamp: number                    // When detected
-  }>,
-  trustedScripts: string[],              // Scripts you've whitelisted
-  recommendations: string[]              // Suggested actions
+  extensionSuspected: boolean,    // true if any suspicious global was found
+  injectedScripts: string[],      // Script URLs or 'inline'
+  suspiciousGlobals: string[]
 }
 ```
+
+`injectedScripts` starts empty and fills up as scripts are added. Every call, including the one inside `collectSecurityReport`, returns the scripts found since monitoring started. Callbacks stay active until you call `stopInjectionMonitoring`.
 
 **Example:**
 ```javascript
 import { detectInjections } from 'client-trace';
 
-const injectionReport = detectInjections();
+const result = detectInjections(['chrome'], ({ src }) => {
+  console.warn('New script added to the page:', src);
+});
 
-if (injectionReport.injectionsDetected) {
-  console.error('⚠️ Potential script injection detected!');
-  injectionReport.injectedScripts.forEach(script => {
-    console.error(`Untrusted script: ${script.src}`);
-  });
-  
-  // Alert the user or server
-  fetch('/api/security-alert', {
-    method: 'POST',
-    body: JSON.stringify({ 
-      type: 'script-injection',
-      scripts: injectionReport.injectedScripts
-    })
-  });
-} else {
-  console.log('No unauthorized scripts detected ✓');
+if (result.extensionSuspected) {
+  console.warn('Suspicious globals:', result.suspiciousGlobals);
 }
 ```
+
+---
+
+##### `stopInjectionMonitoring()`
+
+Stops the watcher started by `detectInjections`, and clears the recorded scripts and callbacks.
+
+**Parameters:** None
+
+**Returns:** Nothing
 
 ---
 
 ##### `listenForCSPViolations(onViolation)`
 
-Listens for Content Security Policy (CSP) violation events and calls a callback whenever a violation occurs.
+Calls a function for each Content Security Policy (CSP) violation. The listener stays active until the page is unloaded.
 
 **Parameters:**
-- `onViolation` (function): Callback function that receives violation details
+- `onViolation` (function): Receives the violation details:
 
-**Returns:** An object:
 ```javascript
 {
-  isListening: boolean,                  // true if listener is active
-  violationCount: number,                // Total violations captured
-  stopListening: function,               // Call to remove the listener
-  violations: Array<{
-    blockedUri: string,
-    violatedDirective: string,           // e.g., 'script-src'
-    originalPolicy: string,
-    timestamp: number
-  }>
+  blockedURI: string,
+  violatedDirective: string,      // e.g., 'script-src'
+  originalPolicy: string,
+  sourceFile: string | null,
+  lineNumber: number,
+  columnNumber: number,
+  statusCode: number,
+  sample: string
 }
 ```
+
+**Returns:** Nothing
 
 **Example:**
 ```javascript
 import { listenForCSPViolations } from 'client-trace';
 
-const cspListener = listenForCSPViolations((violation) => {
-  console.warn('CSP Violation detected:');
-  console.warn(`  Blocked URI: ${violation.blockedUri}`);
-  console.warn(`  Directive: ${violation.violatedDirective}`);
-  
-  // Send to your server for analysis
+listenForCSPViolations((violation) => {
+  console.warn(`${violation.violatedDirective} blocked ${violation.blockedURI}`);
+
   fetch('/api/csp-violations', {
     method: 'POST',
     body: JSON.stringify(violation)
   });
 });
-
-console.log('CSP violations are being monitored');
-
-// Later, if you want to stop listening:
-// cspListener.stopListening();
 ```
 
 ---
 
-##### `checkStorageIntegrity(storageType, checkInterval)`
+##### `monitorStorage(keys)`
 
-Verifies that `localStorage` or `sessionStorage` hasn't been modified externally (e.g., by browser extensions or other tabs).
+Records a checksum for each given `localStorage` key, for `checkStorageIntegrity` to compare against later. Call it again after your own code changes a monitored key.
 
 **Parameters:**
-- `storageType` (string): Either `'local'` or `'session'` (default: `'local'`)
-- `checkInterval` (number): How often to check in milliseconds (default: 5000)
+- `keys` (string[]): `localStorage` keys to monitor
 
-**Returns:** An object:
+**Returns:** Promise that resolves when the checksums are recorded
+
+---
+
+##### `checkStorageIntegrity()`
+
+Checks whether any key passed to `monitorStorage` has changed. If no keys are monitored, it reports no tampering.
+
+**Parameters:** None
+
+**Returns:** Promise resolving to an object:
 ```javascript
 {
-  isIntact: boolean,                     // true if storage hasn't been tampered with
-  tamperedKeys: string[],                // Keys that have been modified
-  addedKeys: string[],                   // Keys that were added externally
-  removedKeys: string[],                 // Keys that were removed externally
-  stopMonitoring: function,              // Call to stop integrity checks
-  lastCheckTime: number                  // Timestamp of last check
+  storageTampered: boolean,
+  tamperedKeys: string[]          // Monitored keys whose value changed
 }
 ```
 
 **Example:**
 ```javascript
-import { checkStorageIntegrity } from 'client-trace';
+import { monitorStorage, checkStorageIntegrity } from 'client-trace';
 
-// Start monitoring localStorage
-const storageCheck = checkStorageIntegrity('local', 3000);
+await monitorStorage(['authToken', 'userRole']);
 
-if (!storageCheck.isIntact) {
-  console.error('⚠️ Local storage has been tampered with!');
-  console.error('Tampered keys:', storageCheck.tamperedKeys);
-  console.error('Added keys:', storageCheck.addedKeys);
-  
-  // Clear potentially compromised data
-  localStorage.clear();
-  
-  // Alert server
-  fetch('/api/security-alert', {
-    method: 'POST',
-    body: JSON.stringify({
-      type: 'storage-tampering',
-      tamperedKeys: storageCheck.tamperedKeys
-    })
-  });
+// Later
+const { storageTampered, tamperedKeys } = await checkStorageIntegrity();
+
+if (storageTampered) {
+  console.error('Changed keys:', tamperedKeys);
 }
+```
 
-// Stop monitoring when done
-// storageCheck.stopMonitoring();
+---
+
+##### `getCookieSnapshot()` and `checkCookieChanges(initialSnapshot)`
+
+`getCookieSnapshot` returns the current `document.cookie` string. `checkCookieChanges` returns `true` if the cookies differ from that snapshot. HttpOnly cookies are not visible to scripts and can't be checked.
+
+**Example:**
+```javascript
+import { getCookieSnapshot, checkCookieChanges } from 'client-trace';
+
+const snapshot = getCookieSnapshot();
+
+// Later
+if (checkCookieChanges(snapshot)) {
+  console.warn('Cookies have changed');
+}
 ```
 
 ---
 
 #### 6. Secure Transport
 
+> **Warning:** Users can read any `secret` you ship in browser code, and can then forge signatures and session tokens or decrypt data. Have your server issue a short-lived secret for each session, and don't rely on these signatures as the only proof that a request is genuine.
+
 ##### `signPayload(payload, secret)`
 
-Signs a data payload using HMAC-SHA256 to ensure authenticity and prevent tampering in transit.
+Signs data using HMAC-SHA256 so that your server can detect changes made in transit.
 
 **Parameters:**
-- `payload` (object or string): Data to sign
-- `secret` (string): Shared secret (minimum 32 characters recommended)
+- `payload` (any JSON-serializable value): Data to sign
+- `secret` (string): Shared secret
 
 **Returns:** Promise resolving to an object:
 ```javascript
 {
-  payload: any,                          // The original payload
-  signature: string,                     // HMAC-SHA256 signature (hex)
-  algorithm: string,                     // Always "HMAC-SHA256"
-  timestamp: number                      // When signed
+  payload: any,                   // The original payload
+  timestamp: number,              // When it was signed, in ms since the epoch
+  signature: string               // HMAC-SHA256 signature (hex)
 }
 ```
 
@@ -582,48 +506,36 @@ Signs a data payload using HMAC-SHA256 to ensure authenticity and prevent tamper
 ```javascript
 import { signPayload } from 'client-trace';
 
-const data = {
-  userId: '12345',
-  action: 'login',
-  timestamp: Date.now()
-};
+const signed = await signPayload({ userId: '12345', action: 'login' }, 'your-shared-secret');
 
-const signed = await signPayload(data, 'your-shared-secret-key');
-
-console.log('Payload:', signed.payload);
-console.log('Signature:', signed.signature);
-
-// Send both payload and signature to server
 fetch('/api/secure-action', {
   method: 'POST',
-  body: JSON.stringify(signed),
-  headers: { 'Content-Type': 'application/json' }
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(signed)
 });
-
-// Server-side: verify using the same secret
-// Server should recompute: HMAC-SHA256(payload, secret)
-// and compare with received signature
 ```
+
+To verify on the server, sort the object keys at every level (keep array order), serialize the payload with `JSON.stringify`, append `timestamp`, and compute the HMAC-SHA256 of that string.
+
+> **Changed in 2.1.0:** Earlier versions sorted only top-level keys and encoded top-level arrays differently. Update server-side verification if you sign nested objects or arrays. Signatures of flat objects are unchanged.
 
 ---
 
 ##### `encryptTelemetry(payload, secret)`
 
-Encrypts sensitive telemetry data using AES-256-GCM encryption for end-to-end security.
+Encrypts data using AES-256-GCM. The key is derived from the secret with PBKDF2 (SHA-256, 100,000 iterations) and a random salt.
 
 **Parameters:**
-- `payload` (object): Data to encrypt
-- `secret` (string): Encryption key (minimum 32 characters)
+- `payload` (any JSON-serializable value): Data to encrypt
+- `secret` (string): Shared secret
 
-**Returns:** Promise resolving to an object:
+**Returns:** Promise resolving to an object. All fields are base64:
 ```javascript
 {
-  encrypted: string,                     // Encrypted payload (base64)
-  iv: string,                            // Initialization vector (base64)
-  authTag: string,                       // Authentication tag for integrity (base64)
-  algorithm: string,                     // "AES-256-GCM"
-  nonce: string,                         // Replay protection nonce
-  timestamp: number                      // When encrypted
+  iv: string,                     // Initialization vector (12 bytes)
+  ciphertext: string,             // Encrypted payload, without the authentication tag
+  authTag: string,                // Authentication tag (16 bytes)
+  salt: string                    // PBKDF2 salt (16 bytes)
 }
 ```
 
@@ -631,129 +543,90 @@ Encrypts sensitive telemetry data using AES-256-GCM encryption for end-to-end se
 ```javascript
 import { encryptTelemetry } from 'client-trace';
 
-const telemetry = {
-  event: 'user-action',
-  userId: 'user-123',
-  ipAddress: '192.168.1.1',
-  sessionId: 'sess-456'
-};
+const encrypted = await encryptTelemetry({ event: 'user-action' }, 'your-shared-secret');
 
-const encrypted = await encryptTelemetry(telemetry, 'your-shared-secret-key');
-
-console.log('Encrypted payload:', encrypted.encrypted);
-console.log('IV:', encrypted.iv);
-console.log('Auth tag:', encrypted.authTag);
-
-// Send encrypted data to server
 fetch('/api/telemetry', {
   method: 'POST',
-  body: JSON.stringify({
-    data: encrypted.encrypted,
-    iv: encrypted.iv,
-    authTag: encrypted.authTag,
-    nonce: encrypted.nonce
-  })
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(encrypted)
 });
-
-// Server-side decryption:
-// 1. Get IV, authTag, and nonce from request
-// 2. Verify nonce hasn't been used before (replay protection)
-// 3. Decrypt using: decipher.update(encrypted, 'base64') + decipher.final()
-// 4. Verify auth tag
 ```
+
+To decrypt on the server, derive a 32-byte key from the secret and `salt` with the PBKDF2 settings above, then decrypt `ciphertext` with `iv` and `authTag`.
 
 ---
 
-##### `decryptTelemetry(encrypted, iv, authTag, secret)`
+##### `decryptTelemetry(encryptedData, secret)`
 
-Decrypts telemetry data that was encrypted with `encryptTelemetry`.
+Decrypts data in the browser.
 
 **Parameters:**
-- `encrypted` (string): Encrypted payload (base64)
-- `iv` (string): Initialization vector from encryption (base64)
-- `authTag` (string): Authentication tag from encryption (base64)
-- `secret` (string): Same secret used during encryption
+- `encryptedData` (object): An object in the format returned by `encryptTelemetry`
+- `secret` (string): The secret used for encryption
 
-**Returns:** Promise resolving to an object:
-```javascript
-{
-  decrypted: object,                     // Original decrypted payload
-  verified: boolean,                     // true if auth tag is valid
-  algorithm: string                      // "AES-256-GCM"
-}
-```
+**Returns:** Promise resolving to the original payload. It rejects if the data was modified or the secret is wrong.
 
 **Example:**
 ```javascript
 import { decryptTelemetry } from 'client-trace';
 
-// Assuming server sent back encrypted data
 const response = await fetch('/api/telemetry/config');
-const { data, iv, authTag } = await response.json();
+const encrypted = await response.json(); // { iv, ciphertext, authTag, salt }
 
-const decrypted = await decryptTelemetry(data, iv, authTag, 'your-shared-secret-key');
-
-if (decrypted.verified) {
-  console.log('Decrypted config:', decrypted.decrypted);
-  console.log('Integrity verified ✓');
-  
-  // Use the decrypted configuration
-  applyConfig(decrypted.decrypted);
-} else {
-  console.error('Authentication tag verification failed!');
-  console.error('Data may have been tampered with');
-}
+const config = await decryptTelemetry(encrypted, 'your-shared-secret');
 ```
 
 ---
 
 ##### `getNonce()`
 
-Generates a unique, rotating nonce for replay protection. Each call returns a new nonce that can be validated on the server to ensure requests aren't replayed.
+Generates a new random nonce on every call, so your server can recognize a repeated request.
 
 **Parameters:** None
 
 **Returns:** An object:
 ```javascript
 {
-  nonce: string,                         // Unique nonce value (hex)
-  timestamp: number,                     // When nonce was generated
-  expiresAt: number,                     // When nonce becomes invalid (10 minutes)
-  isValid: boolean                       // true if nonce hasn't expired
+  nonce: string                   // 16 random bytes (hex)
 }
 ```
 
 **Example:**
 ```javascript
-import { getNonce } from 'client-trace';
+import { getNonce, signPayload } from 'client-trace';
 
-// Before making a sensitive API request
-const nonce = getNonce();
+// Put the nonce inside the signed payload so it can't be swapped for another one
+const { nonce } = getNonce();
+const signed = await signPayload({ action: 'login', nonce }, 'your-shared-secret');
 
-fetch('/api/sensitive-action', {
+fetch('/api/secure-action', {
   method: 'POST',
-  headers: {
-    'X-Nonce': nonce.nonce
-  },
-  body: JSON.stringify({
-    action: 'transfer-funds',
-    amount: 100
-  })
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(signed)
 });
-
-// Server-side:
-// 1. Check if nonce has been used before (in a cache/database)
-// 2. Verify nonce hasn't expired
-// 3. Mark nonce as "used"
-// 4. Proceed with action only if nonce is valid and unused
-
-// Client-side error handling:
-if (!nonce.isValid) {
-  console.error('Nonce has expired - get a new one');
-}
-
-console.log('Nonce expires in:', Math.round((nonce.expiresAt - Date.now()) / 1000), 'seconds');
 ```
+
+The nonce doesn't stop replays by itself. After verifying the signature, your server must reject old timestamps and any nonce it has already seen.
+
+> **Changed in 2.1.0:** Earlier versions stored the nonce in `localStorage`, reused it for 24 hours and returned a `rotated` field.
+
+### TypeScript
+
+Type definitions are included, so no `@types` package is needed. Result and config types are exported too:
+
+```typescript
+import { collectSecurityReport } from 'client-trace';
+import type { SecurityReport, SecurityReportConfig } from 'client-trace';
+
+const config: SecurityReportConfig = { pingUrl: '/api/ping' };
+const report: SecurityReport = await collectSecurityReport(config);
+
+if (report.proxyDetection?.proxyLikely) {
+  console.warn('Proxy headers found');
+}
+```
+
+The library uses browser APIs, so your `tsconfig.json` needs `"dom"` in `lib` if you set `lib` yourself.
 
 ## Modules Overview
 
@@ -765,13 +638,18 @@ console.log('Nonce expires in:', Math.round((nonce.expiresAt - Date.now()) / 100
 | | `detectProxy` | Inspects headers for proxy signatures. |
 | | `detectTimingAnomalies` | Measures DNS/TTFB to find MITM delays. |
 | **Fingerprint** | `getDeviceFingerprint` | Hashes non-unique signals (screen, OS, timezone). |
+| | `startBehaviorMonitoring` / `stopBehaviorMonitoring` | Starts and stops recording mouse moves and clicks. |
 | | `detectBot` | Analyzes entropy of mouse moves and clicks. |
 | **Security** | `detectInjections` | Monitors DOM for new `<script>` tags. |
+| | `stopInjectionMonitoring` | Stops watching for new `<script>` tags. |
 | | `listenForCSPViolations` | Captures CSP violation events. |
-| | `checkStorageIntegrity` | Verifies `localStorage` hasn't been changed externally. |
+| | `monitorStorage` | Records checksums of `localStorage` keys. |
+| | `checkStorageIntegrity` | Checks whether monitored `localStorage` keys have changed. |
+| | `getCookieSnapshot` / `checkCookieChanges` | Detects changes to readable cookies. |
 | **Transport** | `signPayload` | Signs data with HMAC-SHA256. |
 | | `encryptTelemetry` | Encrypts data with AES-GCM. |
-| | `getNonce` | Generates rotating nonce for replay protection. |
+| | `decryptTelemetry` | Decrypts data from `encryptTelemetry`. |
+| | `getNonce` | Generates a new random nonce on every call. |
 
 ## License
 
@@ -794,6 +672,6 @@ If you’d like to contribute code:
 
 ```bash
 npm install
-npm run build
 npm test
+npm run test:types
 ```

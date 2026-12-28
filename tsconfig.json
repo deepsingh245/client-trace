@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "noEmit": true,
+    "target": "es2021",
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "lib": ["es2021", "dom"],
+    "types": [],
+    "skipLibCheck": false
+  },
+  "files": ["index.d.ts", "test-d/index.test-d.ts"]
+}
