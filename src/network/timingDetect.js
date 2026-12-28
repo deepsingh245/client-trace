@@ -3,6 +3,26 @@
  * Measures network timing to detect potential MITM slowdowns.
  */
 
+const ENTRY_TIMEOUT_MS = 200;
+const ENTRY_POLL_MS = 10;
+
+/**
+ * Finds the Resource Timing entry for a request started at or after `start`.
+ * Browsers may record the entry shortly after fetch() resolves, so this waits briefly.
+ * Older entries for the same URL are ignored.
+ */
+async function findTimingEntry(url, start) {
+    // Entries are recorded under absolute URLs, so resolve relative ones first
+    const name = new URL(url, document.baseURI).href;
+    const deadline = performance.now() + ENTRY_TIMEOUT_MS;
+
+    for (;;) {
+        const entry = performance.getEntriesByName(name).filter(e => e.startTime >= start).pop();
+        if (entry || performance.now() >= deadline) return entry;
+        await new Promise(resolve => setTimeout(resolve, ENTRY_POLL_MS));
+    }
+}
+
 /**
  * Measures network timing metrics for a given URL.
  * @param {string} url - The URL to measure.
@@ -18,13 +38,11 @@ export async function detectTimingAnomalies(url, thresholds = { dns: 100, ttfb: 
         const totalDuration = performance.now() - start;
 
         // Get detailed entries if available
-        // Entries are recorded under absolute URLs, so resolve relative ones first
-        const entries = performance.getEntriesByName(new URL(url, document.baseURI).href);
+        const entry = await findTimingEntry(url, start);
         let metrics = { totalDuration };
         let anomaly = false;
 
-        if (entries.length > 0) {
-            const entry = entries[entries.length - 1]; // Get the most recent one
+        if (entry) {
             const dns = entry.domainLookupEnd - entry.domainLookupStart;
             const ttfb = entry.responseStart - entry.requestStart;
 

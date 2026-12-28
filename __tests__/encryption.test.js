@@ -20,6 +20,12 @@ describe('telemetry encryption', () => {
     await expect(decryptTelemetry(encrypted, 'secret')).rejects.toThrow();
   });
 
+  test('handles large payloads', async () => {
+    const large = 'x'.repeat(1_000_000);
+    const encrypted = await encryptTelemetry(large, 'secret');
+    expect((await decryptTelemetry(encrypted, 'secret')) === large).toBe(true);
+  });
+
   test('rejects the wrong secret', async () => {
     const encrypted = await encryptTelemetry(payload, 'secret');
     await expect(decryptTelemetry(encrypted, 'other')).rejects.toThrow();

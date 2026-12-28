@@ -62,7 +62,12 @@ export async function encryptTelemetry(payload, secret) {
     const ciphertext = encryptedArray.slice(0, -16);
 
     // Convert to Base64 for transport
-    const toBase64 = (buffer) => btoa(String.fromCharCode(...buffer));
+    // Built byte by byte: spreading a large array into a call overflows the stack
+    const toBase64 = (bytes) => {
+        let binary = '';
+        for (const byte of bytes) binary += String.fromCharCode(byte);
+        return btoa(binary);
+    };
 
     return {
         iv: toBase64(iv),
